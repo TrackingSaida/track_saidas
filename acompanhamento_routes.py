@@ -6,11 +6,14 @@ from __future__ import annotations
 
 from datetime import date, datetime, time
 from typing import Optional, List, Tuple
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
+
+OPERACAO_TZ = ZoneInfo("America/Sao_Paulo")
 
 from conferencia_saida_pure import filtrar_status_conferencia
 from db import get_db
@@ -315,7 +318,13 @@ def acompanhamento_dia(
     if motoboy_id is not None:
         stmt = stmt.where(Saida.motoboy_id == motoboy_id)
 
-    saidas = list(db.scalars(stmt).all())
+    saidas_raw = list(db.scalars(stmt).all())
+    # Coorte operacional: saiu / em rota / entregue / ocorrência (exclui cancelado, na base, etc.)
+    saidas = [
+        s
+        for s in saidas_raw
+        if _bucket_status_acompanhamento(getattr(s, "status", None)) is not None
+    ]
 
     # Cache: id_saida -> max(timestamp) do evento "entregue" em saida_historico (horário correto)
     ids_saida = [s.id_saida for s in saidas]
@@ -335,7 +344,7 @@ def acompanhamento_dia(
     totais_entregues = 0
     totais_em_rota = 0
     totais_ausente = 0
-    hoje_sp = dia_civil_sp(datetime.now()) or date.today()
+    hoje_sp = dia_civil_sp(datetime.now(OPERACAO_TZ)) or date.today()
 
     def _ts_entrega(s: Saida):
         return cache_entregue.get(s.id_saida) if s.id_saida in cache_entregue else s.data_hora_entrega
@@ -491,6 +500,7 @@ def acompanhamento_dia(
         if by_motoboy:
             rota_stmt = (
                 select(RotasMotoboy.motoboy_id, RotasMotoboy.status)
+                .where(RotasMotoboy.sub_base == sub_base)
                 .where(RotasMotoboy.data >= inicio)
                 .where(RotasMotoboy.data <= fim)
                 .where(RotasMotoboy.motoboy_id.in_(list(by_motoboy.keys())))
@@ -578,15 +588,14 @@ def acompanhamento_dia(
     aguardando = max(0, int(entradas_count or 0) - int(saidas_count or 0))
     outras = max(
         0,
-        int(saidas_count or 0) - int(totais_entregues) - int(totais_em_rota),
+        int(saidas_count or 0)
+        - int(totais_entregues)
+        - int(totais_em_rota)
+        - int(totais_ausente),
     )
 
-    # Coorte operacional do prazo: saiu / em rota / entregue / ocorrência
-    saidas_prazo = [
-        s
-        for s in saidas
-        if _bucket_status_acompanhamento(getattr(s, "status", None)) is not None
-    ]
+    # Coorte de prazo = mesma coorte operacional da tabela
+    saidas_prazo = saidas
     prazo_total = _prazo_de_saidas(saidas_prazo)
 
     def _prazo_servico(kind: str) -> AcompanhamentoPrazoOut:
