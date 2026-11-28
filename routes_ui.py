@@ -16,66 +16,67 @@ from models import User
 MENU_DEFS = [
     {
         "section": "Operação",
-        "icon": "las la-motorcycle",
+        "icon": "ri-motorbike-line",
         "roles": [0, 1, 2, 3],
         "items": [
-            {
-                "label": "Registrar Coletas",
-                "href": "tracking-coleta-leitura.html",
-                "roles": [0, 1, 2, 3],
-                "group": "leituras",
-                "coleta_only": True,
-            },
-            {
-                "label": "Registrar Saídas",
-                "href": "tracking-leitura.html",
-                "roles": [0, 1, 2, 3],
-                "group": "leituras"
-            },
-            {
-                "label": "Registrar Entrada",
-                "href": "tracking-entrada-leitura.html",
-                "roles": [0, 1, 2, 3],
-                "group": "leituras",
-                "entrada_only": True,
-            },
-            {
-                "label": "Registros Gerais",
-                "href": "tracking-registros.html",
-                "roles": [0, 1, 2, 3],
-                "group": "registros"
-            },
-            {
-                "label": "Consultar Coletas",
-                "href": "tracking-coletas-operacao.html",
-                "roles": [0, 1, 2, 3],
-                "group": "registros",
-                "coleta_only": True,
-            },
             {
                 "label": "Acompanhamento do Dia",
                 "href": "tracking-acompanhamento.html",
                 "roles": [0, 1, 2, 3],
-                "group": "registros"
+                "icon": "ri-pulse-line",
+            },
+            {
+                "label": "Coletas",
+                "href": "tracking-coleta-leitura.html",
+                "roles": [0, 1, 2, 3],
+                "group": "scanner",
+                "icon": "ri-inbox-archive-line",
+                "coleta_only": True,
+            },
+            {
+                "label": "Saídas",
+                "href": "tracking-leitura.html",
+                "roles": [0, 1, 2, 3],
+                "group": "scanner",
+                "icon": "ri-logout-box-r-line",
+            },
+            {
+                "label": "Entrada",
+                "href": "tracking-entrada-leitura.html",
+                "roles": [0, 1, 2, 3],
+                "group": "scanner",
+                "icon": "ri-login-box-line",
+                "entrada_only": True,
+            },
+            {
+                "label": "Pedidos",
+                "href": "tracking-registros.html",
+                "roles": [0, 1, 2, 3],
+                "group": "consultas",
+                "icon": "ri-file-list-3-line",
+            },
+            {
+                "label": "Coletas",
+                "href": "tracking-coletas-operacao.html",
+                "roles": [0, 1, 2, 3],
+                "group": "consultas",
+                "icon": "ri-truck-line",
+                "coleta_only": True,
             },
             {
                 "label": "Conferência de saída",
                 "href": "tracking-conferencia-saida.html",
                 "roles": [0, 1, 2, 3],
-                "group": "registros",
+                "group": "consultas",
+                "icon": "ri-checkbox-circle-line",
                 "conferencia_only": True,
             },
             {
-                "label": "Avisos da Base",
+                "label": "Avisos da base",
                 "href": "tracking-avisos.html",
                 "roles": [0, 1],
-                "group": "registros"
-            },
-            {
-                "label": "Gerar Etiqueta",
-                "href": "tracking-etiquetas.html",
-                "roles": [0, 1, 2, 3],
-                "group": "etiquetas",
+                "group": "consultas",
+                "icon": "ri-megaphone-line",
             },
         ]
     },
@@ -84,12 +85,48 @@ MENU_DEFS = [
         "icon": "ri-money-dollar-circle-line",
         "roles": [0, 1],
         "items": [
-            {"label": "Fechamento de Motoboys", "href": "tracking-entregadores-resumo.html", "roles": [0, 1], "group": "saidas"},
-            {"label": "A Pagar", "href": "tracking-entregadores-a-pagar.html", "roles": [0, 1], "group": "saidas"},
-            {"label": "Fechamento Bases", "href": "tracking-coletas-resumo.html", "roles": [0, 1], "coleta_only": True, "group": "coletas"},
-            {"label": "A Receber", "href": "tracking-bases-a-receber.html", "roles": [0, 1], "coleta_only": True, "group": "coletas"},
-            {"label": "Contabilidade", "href": "tracking-contabilidade.html", "roles": [0, 1]},
-            {"label": "Cobrança de Owners", "href": "tracking-cobranca-owners.html", "roles": [0]},
+            {
+                "label": "Fechamento de motoboys",
+                "href": "tracking-entregadores-resumo.html",
+                "roles": [0, 1],
+                "group": "entregas",
+                "icon": "ri-calendar-check-line",
+            },
+            {
+                "label": "A pagar",
+                "href": "tracking-entregadores-a-pagar.html",
+                "roles": [0, 1],
+                "group": "entregas",
+                "icon": "ri-hand-coin-line",
+            },
+            {
+                "label": "Fechamento de bases",
+                "href": "tracking-coletas-resumo.html",
+                "roles": [0, 1],
+                "coleta_only": True,
+                "group": "coletas",
+                "icon": "ri-building-2-line",
+            },
+            {
+                "label": "A receber",
+                "href": "tracking-bases-a-receber.html",
+                "roles": [0, 1],
+                "coleta_only": True,
+                "group": "coletas",
+                "icon": "ri-wallet-3-line",
+            },
+            {
+                "label": "Contabilidade",
+                "href": "tracking-contabilidade.html",
+                "roles": [0, 1],
+                "icon": "ri-calculator-line",
+            },
+            {
+                "label": "Cobrança de contas",
+                "href": "tracking-cobranca-owners.html",
+                "roles": [0],
+                "icon": "ri-bill-line",
+            },
         ]
     },
     {
@@ -97,11 +134,11 @@ MENU_DEFS = [
         "icon": "ri-dashboard-2-line",
         "roles": [0, 1, 2, 3],
         "items": [
-            {"label": "Admin", "href": "dashboard-admin.html", "roles": [0]},
-            {"label": "Visão 360", "href": "dashboard-visao-360.html", "roles": [0, 1], "visao360_only": True},
-            {"label": "Coletas", "href": "dashboard-coletas.html", "roles": [0, 1], "coleta_only": True},
-            {"label": "Saídas", "href": "dashboard-saidas.html", "roles": [0, 1]},
-            {"label": "Financeiro", "href": "dashboard-financeiro.html", "roles": [0, 1]},
+            {"label": "Painel admin", "href": "dashboard-admin.html", "roles": [0], "icon": "ri-bar-chart-box-line"},
+            {"label": "Visão 360", "href": "dashboard-visao-360.html", "roles": [0, 1], "visao360_only": True, "icon": "ri-radar-line"},
+            {"label": "Coletas", "href": "dashboard-coletas.html", "roles": [0, 1], "coleta_only": True, "icon": "ri-pie-chart-2-line"},
+            {"label": "Saídas", "href": "dashboard-saidas.html", "roles": [0, 1], "icon": "ri-line-chart-line"},
+            {"label": "Financeiro", "href": "dashboard-financeiro.html", "roles": [0, 1], "icon": "ri-funds-line"},
         ]
     },
 
@@ -110,11 +147,11 @@ MENU_DEFS = [
         "icon": "ri-user-settings-line",
         "roles": [0, 1],
         "items": [
-            {"label": "Bases",        "href": "tracking-base.html",       "roles": [0, 1], "coleta_only": True},
-            {"label": "Usuários",     "href": "tracking-usuarios.html",   "roles": [0, 1]},
-            {"label": "Aniversariantes", "href": "tracking-aniversariantes.html", "roles": [0, 1]},
-            {"label": "Preços de Entrega", "href": "tracking-valores-entrega.html", "roles": [0, 1]},
-            {"label": "Autenticação", "href": "tracking-autenticacao.html", "roles": [0, 1], "base_only": True, "base_only_roles": [1]},
+            {"label": "Bases", "href": "tracking-base.html", "roles": [0, 1], "coleta_only": True, "icon": "ri-building-line"},
+            {"label": "Usuários", "href": "tracking-usuarios.html", "roles": [0, 1], "icon": "ri-team-line"},
+            {"label": "Preços de entrega", "href": "tracking-valores-entrega.html", "roles": [0, 1], "icon": "ri-price-tag-3-line"},
+            {"label": "Autenticação", "href": "tracking-autenticacao.html", "roles": [0, 1], "base_only": True, "base_only_roles": [1], "icon": "ri-shield-keyhole-line"},
+            {"label": "Aniversariantes", "href": "tracking-aniversariantes.html", "roles": [0, 1], "icon": "ri-cake-2-line"},
         ]
     },
     {
@@ -122,11 +159,11 @@ MENU_DEFS = [
         "icon": "ri-settings-3-line",
         "roles": [0, 1],
         "items": [
-            {"label": "Políticas gerais", "href": "tracking-politicas-gerais.html", "roles": [0, 1]},
-            {"label": "Comprovante da entrega", "href": "tracking-campos-obrigatorios-servico.html", "roles": [0, 1]},
-            {"label": "Dados do avulso", "href": "tracking-campos-avulso.html", "roles": [0, 1]},
-            {"label": "Guia do usuário", "href": "tracking-guia-usuario.html", "roles": [0, 1]},
-            {"label": "Owners", "href": "admin-owners.html", "roles": [0]},
+            {"label": "Políticas gerais", "href": "tracking-politicas-gerais.html", "roles": [0, 1], "icon": "ri-file-text-line"},
+            {"label": "Comprovante de entrega", "href": "tracking-campos-obrigatorios-servico.html", "roles": [0, 1], "icon": "ri-image-line"},
+            {"label": "Campos do avulso", "href": "tracking-campos-avulso.html", "roles": [0, 1], "icon": "ri-input-field"},
+            {"label": "Guia do usuário", "href": "tracking-guia-usuario.html", "roles": [0, 1], "icon": "ri-book-open-line"},
+            {"label": "Contas", "href": "admin-owners.html", "roles": [0], "icon": "ri-bank-card-line"},
         ]
     },
 ]
@@ -142,6 +179,8 @@ def _menu_label_for_owner(item_label: str, tipo_owner: str) -> str:
         return item_label
     if item_label == "Bases":
         return "Sellers"
+    if item_label == "Fechamento de bases":
+        return "Fechamento de sellers"
     if item_label == "Fechamento Bases":
         return "Fechamento Seller"
     return item_label
