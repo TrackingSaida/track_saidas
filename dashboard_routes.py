@@ -50,6 +50,7 @@ from acompanhamento_volume_service import (
     calcular_volume_que_entrou,
     pacotes_coletados_por_leitura_periodo,
 )
+from saida_prazo_entrega_pure import agregar_prazo, dia_civil_sp
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
@@ -977,6 +978,11 @@ class DashboardSaidasPorMarketplaceOut(BaseModel):
     qty: int
     valor: Decimal
     pct: float
+    entregues_d0: int = 0
+    entregues_d1: int = 0
+    pct_d0: float = 0.0
+    pct_d1: float = 0.0
+    estado_d1: str = "fechado"
 
 
 class DashboardSaidasEvolucaoOut(BaseModel):
@@ -1036,6 +1042,17 @@ class DashboardEntradaOut(BaseModel):
     volume_que_entrou_por_marketplace: List[DashboardEntradaMarketplaceOut] = []
 
 
+class DashboardPrazoOut(BaseModel):
+    total: int = 0
+    entregues_d0: int = 0
+    entregues_d1: int = 0
+    em_aberto: int = 0
+    fora: int = 0
+    pct_d0: float = 0.0
+    pct_d1: float = 0.0
+    estado_d1: str = "fechado"
+
+
 class DashboardSaidasResponse(BaseModel):
     cards: DashboardSaidasCardsOut
     por_marketplace: List[DashboardSaidasPorMarketplaceOut]
@@ -1044,6 +1061,7 @@ class DashboardSaidasResponse(BaseModel):
     ranking_bases: List[DashboardSaidasRankingBaseOut]
     entrada_habilitada: bool = False
     entrada: Optional[DashboardEntradaOut] = None
+    prazo: Optional[DashboardPrazoOut] = None
 
 
 @router.get("/saidas", response_model=DashboardSaidasResponse)
@@ -1132,10 +1150,84 @@ def get_dashboard_saidas(
     pct_shopee = round(shopee_qty / total_saidas * 100, 1) if total_saidas > 0 else 0.0
     pct_ml = round(ml_qty / total_saidas * 100, 1) if total_saidas > 0 else 0.0
     pct_avulso = round(avulso_qty / total_saidas * 100, 1) if total_saidas > 0 else 0.0
+
+    # Prazo D+0/D+1: coorte operacional (ignora interruptor "Entregue (app)")
+    rows_prazo = [s for s in rows_saidas if _saida_conta_para_indicador(s, "operacional")]
+    ids_prazo = [int(s.id_saida) for s in rows_prazo]
+    cache_entregue_prazo: Dict[int, object] = {}
+    if ids_prazo:
+        stmt_entregue_prazo = (
+            select(SaidaHistorico.id_saida, func.max(SaidaHistorico.timestamp).label("ts"))
+            .where(SaidaHistorico.id_saida.in_(ids_prazo))
+            .where(SaidaHistorico.evento == "entregue")
+            .group_by(SaidaHistorico.id_saida)
+        )
+        for row in db.execute(stmt_entregue_prazo).all():
+            cache_entregue_prazo[int(row.id_saida)] = row.ts
+    hoje_sp = dia_civil_sp(datetime.now(OPERACAO_TZ)) or date.today()
+
+    def _pares_prazo(subset):
+        pares = []
+        for s in subset:
+            data_saida = s.data or dia_civil_sp(getattr(s, "timestamp", None))
+            ts = cache_entregue_prazo.get(int(s.id_saida))
+            if ts is None:
+                ts = getattr(s, "data_hora_entrega", None)
+            pares.append((data_saida, dia_civil_sp(ts)))
+        return pares
+
+    def _prazo_out(subset) -> DashboardPrazoOut:
+        resumo = agregar_prazo(_pares_prazo(subset), hoje_sp, data_referencia=data_fim)
+        return DashboardPrazoOut(
+            total=resumo.total,
+            entregues_d0=resumo.entregues_d0,
+            entregues_d1=resumo.entregues_d1,
+            em_aberto=resumo.em_aberto,
+            fora=resumo.fora,
+            pct_d0=resumo.pct_d0,
+            pct_d1=resumo.pct_d1,
+            estado_d1=resumo.estado_d1,
+        )
+
+    prazo_total = _prazo_out(rows_prazo)
+    prazo_shopee = _prazo_out([s for s in rows_prazo if _classify_servico(s.servico) == "shopee"])
+    prazo_ml = _prazo_out([s for s in rows_prazo if _classify_servico(s.servico) == "mercado_livre"])
+    prazo_avulso = _prazo_out([s for s in rows_prazo if _classify_servico(s.servico) == "avulso"])
+
     por_marketplace = [
-        DashboardSaidasPorMarketplaceOut(nome="Shopee", qty=shopee_qty, valor=shopee_valor, pct=pct_shopee),
-        DashboardSaidasPorMarketplaceOut(nome="Mercado Livre", qty=ml_qty, valor=ml_valor, pct=pct_ml),
-        DashboardSaidasPorMarketplaceOut(nome="Avulso", qty=avulso_qty, valor=avulso_valor, pct=pct_avulso),
+        DashboardSaidasPorMarketplaceOut(
+            nome="Shopee",
+            qty=shopee_qty,
+            valor=shopee_valor,
+            pct=pct_shopee,
+            entregues_d0=prazo_shopee.entregues_d0,
+            entregues_d1=prazo_shopee.entregues_d1,
+            pct_d0=prazo_shopee.pct_d0,
+            pct_d1=prazo_shopee.pct_d1,
+            estado_d1=prazo_shopee.estado_d1,
+        ),
+        DashboardSaidasPorMarketplaceOut(
+            nome="Mercado Livre",
+            qty=ml_qty,
+            valor=ml_valor,
+            pct=pct_ml,
+            entregues_d0=prazo_ml.entregues_d0,
+            entregues_d1=prazo_ml.entregues_d1,
+            pct_d0=prazo_ml.pct_d0,
+            pct_d1=prazo_ml.pct_d1,
+            estado_d1=prazo_ml.estado_d1,
+        ),
+        DashboardSaidasPorMarketplaceOut(
+            nome="Avulso",
+            qty=avulso_qty,
+            valor=avulso_valor,
+            pct=pct_avulso,
+            entregues_d0=prazo_avulso.entregues_d0,
+            entregues_d1=prazo_avulso.entregues_d1,
+            pct_d0=prazo_avulso.pct_d0,
+            pct_d1=prazo_avulso.pct_d1,
+            estado_d1=prazo_avulso.estado_d1,
+        ),
     ]
 
     # Evolução diária
@@ -1410,6 +1502,7 @@ def get_dashboard_saidas(
         ranking_bases=ranking_bases,
         entrada_habilitada=entrada_habilitada,
         entrada=entrada_out,
+        prazo=prazo_total,
     )
 
 

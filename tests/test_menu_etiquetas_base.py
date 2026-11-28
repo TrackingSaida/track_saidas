@@ -1,4 +1,4 @@
-"""Menu 'Gerar Etiqueta' para Base e Sub-base; envio próprio continua só-Base na API."""
+"""Menu: Etiquetas fora do menu; Autenticação permanece base_only para admin."""
 from __future__ import annotations
 
 import os
@@ -17,32 +17,69 @@ def _labels(menu) -> list[str]:
     return out
 
 
-def test_menu_gerar_etiqueta_visivel_subbase_admin():
-    assert "Gerar Etiqueta" in _labels(menu_for_role(1, tipo_owner="subbase"))
+def _groups(menu, section_name: str) -> set[str]:
+    found = set()
+    for section in menu:
+        if (section.get("section") or "") != section_name:
+            continue
+        for item in section.get("items") or []:
+            g = item.get("group")
+            if g:
+                found.add(g)
+    return found
 
 
-def test_menu_gerar_etiqueta_visivel_subbase_operador():
-    assert "Gerar Etiqueta" in _labels(menu_for_role(2, tipo_owner="subbase"))
+def test_menu_gerar_etiqueta_removido_subbase_admin():
+    assert "Gerar Etiqueta" not in _labels(menu_for_role(1, tipo_owner="subbase"))
 
 
-def test_menu_gerar_etiqueta_visivel_base_admin():
-    assert "Gerar Etiqueta" in _labels(menu_for_role(1, tipo_owner="base"))
+def test_menu_gerar_etiqueta_removido_base_operador():
+    assert "Gerar Etiqueta" not in _labels(menu_for_role(2, tipo_owner="base"))
 
 
-def test_menu_gerar_etiqueta_visivel_base_operador():
-    assert "Gerar Etiqueta" in _labels(menu_for_role(2, tipo_owner="base"))
+def test_menu_gerar_etiqueta_removido_root():
+    assert "Gerar Etiqueta" not in _labels(menu_for_role(0, tipo_owner="subbase"))
 
 
-def test_menu_gerar_etiqueta_visivel_root_subbase():
-    assert "Gerar Etiqueta" in _labels(menu_for_role(0, tipo_owner="subbase"))
+def test_menu_acompanhamento_direto_sem_grupo():
+    menu = menu_for_role(1, tipo_owner="subbase")
+    op = next(s for s in menu if s["section"] == "Operação")
+    acomp = next(i for i in op["items"] if i["label"] == "Acompanhamento do Dia")
+    assert not acomp.get("group")
 
 
-def test_menu_gerar_etiqueta_visivel_root_base():
-    assert "Gerar Etiqueta" in _labels(menu_for_role(0, tipo_owner="base"))
+def test_menu_operacao_grupos_scanner_consultas():
+    groups = _groups(menu_for_role(1, tipo_owner="subbase", entrada_obrigatoria=True), "Operação")
+    assert "scanner" in groups
+    assert "consultas" in groups
+    assert "etiquetas" not in groups
+    assert "leituras" not in groups
+
+
+def test_menu_labels_pedidos_e_painel_admin():
+    labels = _labels(menu_for_role(0, tipo_owner="subbase"))
+    assert "Pedidos" in labels
+    assert "Painel admin" in labels
+    assert "Cobrança de contas" in labels
+    assert "Contas" in labels
+    assert "Registros Gerais" not in labels
+    assert "Cobrança de Owners" not in labels
+
+
+def test_menu_financeiro_grupo_entregas():
+    groups = _groups(menu_for_role(1, tipo_owner="subbase"), "Financeiro")
+    assert "entregas" in groups
+    assert "saidas" not in groups
+
+
+def test_menu_fechamento_bases_vira_sellers_quando_base():
+    labels = _labels(menu_for_role(1, tipo_owner="base", ignorar_coleta=False))
+    # coleta_only items só aparecem se ignorar_coleta=False; bases/fechamento dependem de coleta
+    assert "Fechamento de sellers" in labels or "Sellers" in labels
 
 
 def test_menu_autenticacao_oculto_subbase_admin():
-    """Autenticação continua base_only para admin; não mistura com Gerar Etiqueta."""
+    """Autenticação continua base_only para admin."""
     assert "Autenticação" not in _labels(menu_for_role(1, tipo_owner="subbase"))
 
 
