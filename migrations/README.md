@@ -415,3 +415,4 @@ psql "$DATABASE_URL" -f migrations/mobile_telemetry_events.sql
 ```bash
 psql "$DATABASE_URL" -f migrations/prd020_coleta_client_actions.sql
 ```
+

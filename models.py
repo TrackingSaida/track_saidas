@@ -1646,8 +1646,6 @@ class AddressTelemetry(Base):
 
 
 # ==========================
-# Tabela: mobile_telemetry_events (PRD-018)
-# ==========================
 # Tabela: coleta_client_actions (PRD-020 — idempotência do lote)
 # ==========================
 class ColetaClientAction(Base):
@@ -1672,6 +1670,8 @@ class ColetaClientAction(Base):
     criada_em = Column(DateTime(timezone=False), nullable=False, server_default=func.now())
 
 
+# ==========================
+# Tabela: mobile_telemetry_events (PRD-018)
 # ==========================
 class MobileTelemetryEvent(Base):
     __tablename__ = "mobile_telemetry_events"
