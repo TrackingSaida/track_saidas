@@ -34,6 +34,7 @@ REQUIRED_FRONTEND_ORIGINS = [
     "https://track-saidas-html.onrender.com",
     "https://rotevo-web-homol.onrender.com",
     "https://pesquisa.rotevo-app.com.br",
+    "https://rotevo-pesquisa.onrender.com",
     "http://localhost:3000",
     "http://127.0.0.1:3000",
     "http://localhost:4173",
