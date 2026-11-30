@@ -970,7 +970,8 @@ def lancar_avulso_coleta(
         quantidade=len(codigos),
         criado_por=getattr(current_user, "id", None),
     )
-    # Chamada interna (não via FastAPI Depends): precisa repassar Response.
+    # Chamada interna (não via FastAPI Depends): repassar Response e
+    # x_client_action_id=None — o default Header(...) não é str.
     lote = registrar_coleta_em_lote(
         ColetaLoteIn(
             base=base,
@@ -980,6 +981,7 @@ def lancar_avulso_coleta(
         response=response,
         db=db,
         current_user=current_user,
+        x_client_action_id=None,
     )
 
     if lote.coleta is None:
