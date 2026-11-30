@@ -1901,3 +1901,36 @@ class SellerPortalAccess(Base):
     criado_por_user_id = Column(BigInteger, nullable=True)
     created_at = Column(DateTime(timezone=False), nullable=False, server_default=func.now())
     last_login_at = Column(DateTime(timezone=False), nullable=True)
+
+
+# ==========================
+# Pesquisa de satisfação (PRD-021)
+# ==========================
+class PesquisaResposta(Base):
+    __tablename__ = "pesquisa_resposta"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    campanha_codigo = Column(Text, nullable=False)
+    questionario_versao = Column(Text, nullable=False)
+    perfil = Column(Text, nullable=False)
+    respostas = Column(JSON, nullable=False)
+    nps = Column(Integer, nullable=True)
+    nps_faixa = Column(Text, nullable=True)
+    csat = Column(Text, nullable=True)
+    sistema_operacional = Column(Text, nullable=True)
+    reenvio = Column(Boolean, nullable=False, server_default=text("false"))
+    browser_token_hash = Column(Text, nullable=True)
+    ip_origem = Column(Text, nullable=True)
+    aceite_privacidade_em = Column(DateTime(timezone=False), nullable=False)
+    created_at = Column(DateTime(timezone=False), nullable=False, server_default=func.now())
+
+
+class PesquisaBetaContato(Base):
+    __tablename__ = "pesquisa_beta_contato"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    resposta_id = Column(BigInteger, ForeignKey("pesquisa_resposta.id", ondelete="SET NULL"), nullable=True)
+    campanha_codigo = Column(Text, nullable=False)
+    perfil = Column(Text, nullable=False)
+    whatsapp = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=False), nullable=False, server_default=func.now())
