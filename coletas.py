@@ -970,12 +970,14 @@ def lancar_avulso_coleta(
         quantidade=len(codigos),
         criado_por=getattr(current_user, "id", None),
     )
+    # Chamada interna (não via FastAPI Depends): precisa repassar Response.
     lote = registrar_coleta_em_lote(
         ColetaLoteIn(
             base=base,
             itens=[ItemLote(codigo=codigo, servico="Avulso") for codigo in codigos],
             data_operacao=payload.data_operacao,
         ),
+        response=response,
         db=db,
         current_user=current_user,
     )

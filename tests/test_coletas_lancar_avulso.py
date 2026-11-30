@@ -29,7 +29,7 @@ def test_lancar_avulso_coleta_reutiliza_lote_e_retorna_codigos(monkeypatch):
 
     captured = {}
 
-    def fake_lote(payload, db, current_user):
+    def fake_lote(payload, db=None, current_user=None, response=None, **_kwargs):
         captured["payload"] = payload
         return coletas.LoteResponse(
             coleta=coletas.ColetaOut(
