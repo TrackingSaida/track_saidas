@@ -60,10 +60,16 @@ def test_menu_labels_pedidos_e_painel_admin():
     labels = _labels(menu_for_role(0, tipo_owner="subbase"))
     assert "Pedidos" in labels
     assert "Painel admin" in labels
+    assert "Pesquisas" in labels
     assert "Cobrança de contas" in labels
     assert "Contas" in labels
     assert "Registros Gerais" not in labels
     assert "Cobrança de Owners" not in labels
+
+
+def test_menu_pesquisas_somente_root():
+    assert "Pesquisas" in _labels(menu_for_role(0, tipo_owner="subbase"))
+    assert "Pesquisas" not in _labels(menu_for_role(1, tipo_owner="subbase"))
 
 
 def test_menu_financeiro_grupo_entregas():

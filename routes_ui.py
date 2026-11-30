@@ -155,6 +155,14 @@ MENU_DEFS = [
                 "hint": "Indicadores gerais da plataforma",
             },
             {
+                "label": "Pesquisas",
+                "href": "pesquisa-resultados.html",
+                "roles": [0],
+                "icon": "ri-survey-line",
+                "hint": "Resultados das pesquisas de satisfação",
+            },
+
+            {
                 "label": "Visão 360",
                 "href": "dashboard-visao-360.html",
                 "roles": [0, 1],
