@@ -175,6 +175,7 @@ class ColetaLancarAvulsoOut(BaseModel):
     totais: Optional[TotaisColetaBase] = None
     lote_id: Optional[int] = None
     labels: List[str] = Field(default_factory=list)
+    idempotente: bool = False
 
 
 # ============================================================
@@ -851,8 +852,10 @@ def registrar_coleta_em_lote(
 @router.post("/lancar-avulso", response_model=ColetaLancarAvulsoOut, status_code=201)
 def lancar_avulso_coleta(
     payload: ColetaLancarAvulsoIn,
+    response: Response,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    x_client_action_id: Optional[str] = Header(None, alias="X-Client-Action-Id"),
 ):
     """Cria pacotes avulsos já coletados e vinculados à mesma coleta."""
     from saidas_routes import _PENDING_AVULSO_KEY_RE
@@ -873,6 +876,26 @@ def lancar_avulso_coleta(
     base = payload.base.strip()
     if not base:
         raise HTTPException(status_code=422, detail="Informe a base para registrar a coleta.")
+
+    # PRD-020.1: replay idempotente no sync offline (foto + lançamento).
+    client_action_id = norm_client_action_id(x_client_action_id)
+    claim, replay = claim_client_action(
+        db,
+        sub_base=sub_base,
+        client_action_id=client_action_id,
+        base=base,
+    )
+    if claim == "replay" and replay is not None:
+        response.status_code = 200
+        return ColetaLancarAvulsoOut.model_validate(replay)
+    if claim == "in_progress":
+        raise HTTPException(
+            409,
+            detail={
+                "code": "COLETA_AVULSO_EM_ANDAMENTO",
+                "message": "Este avulso ainda está sendo processado. Aguarde e tente de novo.",
+            },
+        )
 
     # Obrigação: política global do owner e/ou flag do motoboy da sessão.
     motoboy = None
@@ -1033,7 +1056,7 @@ def lancar_avulso_coleta(
         if quantidade == 1
         else f"{quantidade} avulsos registrados na coleta."
     )
-    return ColetaLancarAvulsoOut(
+    out = ColetaLancarAvulsoOut(
         quantidade_criada=quantidade,
         codigos=codigos,
         saidas=saidas,
@@ -1043,6 +1066,22 @@ def lancar_avulso_coleta(
         lote_id=int(lote_row.id),
         labels=labels,
     )
+    if client_action_id:
+        completar_client_action(
+            db,
+            sub_base=sub_base,
+            client_action_id=client_action_id,
+            resultado=out.model_dump(mode="json"),
+            base=base,
+            codigo=codigos[0] if codigos else None,
+            id_saida=saidas[0].id_saida if saidas else None,
+            id_coleta=int(lote.coleta.id_coleta) if lote.coleta else None,
+        )
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+    return out
 
 
 # ============================================================
