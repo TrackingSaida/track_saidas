@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select, func, exists, or_
+from sqlalchemy import select, func, exists, or_, and_
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
@@ -115,10 +115,14 @@ from route_api_status import (
 )
 from saida_operacional_utils import (
     carregar_contexto_operacional,
+    carregar_marcos_operacionais_fechamento,
     EVENTOS_ATRIBUICAO_VALIDOS,
     deve_excluir_saida_operacional,
+    janela_timestamp_periodo,
+    timestamp_operacional_marcos,
     timestamp_operacional_saida,
 )
+from saida_operacional_pure import contar_pendentes_atraso_operacional
 from log_leitura_service import registrar_log_leitura_critico
 from pedido_campos_obrigatorios_service import (
     validate_campos_obrigatorios_conclusao,
@@ -869,25 +873,25 @@ def _valor_finalizado_hoje_motoboy(
     hoje: date,
 ) -> Decimal:
     """Soma remuneração de pedidos com evento entregue/ausente na data de conclusão (calendário)."""
-    ids_hoje = set(
-        db.scalars(
-            select(SaidaHistorico.id_saida).where(
-                SaidaHistorico.evento.in_(("entregue", "ausente")),
-                func.date(SaidaHistorico.timestamp) == hoje,
-            )
-        ).all()
-    )
-    if not ids_hoje:
-        return Decimal("0.00")
+    ts_ini, ts_fim_excl = janela_timestamp_periodo(hoje, hoje)
     rows = db.scalars(
         select(Saida).where(
             Saida.sub_base == sub_base,
             Saida.motoboy_id == motoboy_id,
             Saida.codigo.isnot(None),
-            Saida.id_saida.in_(ids_hoje),
             Saida.status.in_([STATUS_ENTREGUE, STATUS_AUSENTE]),
+            exists(
+                select(1).where(
+                    SaidaHistorico.id_saida == Saida.id_saida,
+                    SaidaHistorico.evento.in_(("entregue", "ausente")),
+                    SaidaHistorico.timestamp >= ts_ini,
+                    SaidaHistorico.timestamp < ts_fim_excl,
+                )
+            ),
         )
     ).all()
+    if not rows:
+        return Decimal("0.00")
     precos = _precos_mobile_map(db, sub_base, motoboy_id)
     total = Decimal("0.00")
     for s in rows:
@@ -986,6 +990,7 @@ def _filtrar_por_data_operacional(
     saidas: List[Saida],
     data_ref: Optional[date],
 ) -> List[Saida]:
+    """Filtra pelo dia operacional com contexto completo (escrito / iniciar-rota)."""
     if not saidas or data_ref is None:
         return list(saidas)
     ctx_map = carregar_contexto_operacional(db, [s.id_saida for s in saidas])
@@ -995,6 +1000,23 @@ def _filtrar_por_data_operacional(
         if deve_excluir_saida_operacional(ctx):
             continue
         ts = timestamp_operacional_saida(ctx, s.timestamp)
+        if ts and ts.date() == data_ref:
+            out.append(s)
+    return out
+
+
+def _filtrar_por_data_operacional_leve(
+    db: Session,
+    saidas: List[Saida],
+    data_ref: Optional[date],
+) -> List[Saida]:
+    """Mesma regra de dia operacional, via marcos leves (GET listagem)."""
+    if not saidas or data_ref is None:
+        return list(saidas)
+    marcos_map = carregar_marcos_operacionais_fechamento(db, [s.id_saida for s in saidas])
+    out: List[Saida] = []
+    for s in saidas:
+        ts = timestamp_operacional_marcos(marcos_map.get(s.id_saida), s.timestamp)
         if ts and ts.date() == data_ref:
             out.append(s)
     return out
@@ -1147,6 +1169,9 @@ def listar_entregas(
         Saida.motoboy_id == motoboy_id,
         Saida.codigo.isnot(None),
     )
+    ts_ini = ts_fim_excl = None
+    if hoje is not None:
+        ts_ini, ts_fim_excl = janela_timestamp_periodo(hoje, hoje)
     if status == "pendente":
         q = q.where(Saida.status.in_([STATUS_SAIU_PARA_ENTREGA, STATUS_EM_ROTA]))
     elif status == "finalizadas":
@@ -1155,36 +1180,39 @@ def listar_entregas(
             q = q.where(Saida.status == STATUS_CANCELADO)
         else:
             q = q.where(Saida.status == STATUS_ENTREGUE)
-        if hoje is not None:
+        if hoje is not None and ts_ini is not None and ts_fim_excl is not None:
             if subtipo_norm == "cancelado":
                 subq_cancel = select(1).where(
                     SaidaHistorico.id_saida == Saida.id_saida,
                     SaidaHistorico.evento == "cancelado",
-                    func.date(SaidaHistorico.timestamp) == hoje,
+                    SaidaHistorico.timestamp >= ts_ini,
+                    SaidaHistorico.timestamp < ts_fim_excl,
                 )
                 q = q.where(exists(subq_cancel))
             else:
                 subq_entregue = select(1).where(
                     SaidaHistorico.id_saida == Saida.id_saida,
                     SaidaHistorico.evento == "entregue",
-                    func.date(SaidaHistorico.timestamp) == hoje,
+                    SaidaHistorico.timestamp >= ts_ini,
+                    SaidaHistorico.timestamp < ts_fim_excl,
                 )
                 q = q.where(exists(subq_entregue))
     elif status == "ausentes":
         q = q.where(Saida.status == STATUS_AUSENTE)
-        if hoje is not None:
-            # Filtro "ausentes hoje": pelo evento ausente no histórico com data = hoje
+        if hoje is not None and ts_ini is not None and ts_fim_excl is not None:
+            # Filtro "ausentes hoje": evento ausente no histórico na janela do dia.
             subq_ausente = select(1).where(
                 SaidaHistorico.id_saida == Saida.id_saida,
                 SaidaHistorico.evento == "ausente",
-                func.date(SaidaHistorico.timestamp) == hoje,
+                SaidaHistorico.timestamp >= ts_ini,
+                SaidaHistorico.timestamp < ts_fim_excl,
             )
             q = q.where(exists(subq_ausente))
     q = q.order_by(Saida.data.desc(), Saida.timestamp.desc())
 
     rows = run_db_query_with_retry(db, lambda: db.scalars(q).all())
     if status == "pendente" and hoje is not None:
-        rows = _filtrar_por_data_operacional(db, rows, hoje)
+        rows = _filtrar_por_data_operacional_leve(db, rows, hoje)
     ids = [int(s.id_saida) for s in rows]
     details_map = _carregar_details_por_saida_ids(db, ids)
     ocorrencia_map = _carregar_data_hora_ocorrencia_map(db, ids)
@@ -1461,80 +1489,68 @@ def resumo_entregas(
             hoje = _hoje_operacional()
     else:
         hoje = _hoje_operacional()
-    rows_pendentes_all = db.scalars(
-        select(Saida).where(
+
+    # Pendentes/atraso: marcos leves (último atrib/inv + último marco), sem histórico completo.
+    rows_pendentes_all = db.execute(
+        select(Saida.id_saida, Saida.timestamp).where(
             Saida.sub_base == sub_base,
             Saida.motoboy_id == motoboy_id,
             Saida.codigo.isnot(None),
             Saida.status.in_([STATUS_SAIU_PARA_ENTREGA, STATUS_EM_ROTA]),
         )
     ).all()
-    ctx_map_pendentes = carregar_contexto_operacional(db, [s.id_saida for s in rows_pendentes_all])
-    rows_pendentes = [
-        s
-        for s in rows_pendentes_all
-        if not deve_excluir_saida_operacional(ctx_map_pendentes.get(s.id_saida))
-    ]
-    rows_pendentes_hoje = _filtrar_por_data_operacional(db, rows_pendentes, hoje)
-    pendentes = len(rows_pendentes_hoje)
-    # Finalizadas hoje: baseia-se no evento "entregue" do histórico para alinhar com as telas de registros.
-    finalizadas_hoje = db.scalar(
-        select(func.count(Saida.id_saida))
-        .where(
-            Saida.sub_base == sub_base,
-            Saida.motoboy_id == motoboy_id,
-            Saida.codigo.isnot(None),
-            Saida.status == STATUS_ENTREGUE,
-            exists(
-                select(1).where(
-                    SaidaHistorico.id_saida == Saida.id_saida,
-                    SaidaHistorico.evento == "entregue",
-                    func.date(SaidaHistorico.timestamp) == hoje,
-                )
-            ),
-        )
-    ) or 0
-    tem_saiu_para_entrega = db.scalar(
-        select(func.count(Saida.id_saida)).where(
-            Saida.sub_base == sub_base,
-            Saida.motoboy_id == motoboy_id,
-            Saida.codigo.isnot(None),
-            Saida.status == STATUS_SAIU_PARA_ENTREGA,
-        )
-    ) or 0
-    ausentes = db.scalar(
-        select(func.count(Saida.id_saida)).where(
-            Saida.sub_base == sub_base,
-            Saida.motoboy_id == motoboy_id,
-            Saida.codigo.isnot(None),
-            Saida.status == STATUS_AUSENTE,
-        )
-    ) or 0
-    ausentes_hoje = db.scalar(
-        select(func.count(Saida.id_saida)).where(
-            Saida.sub_base == sub_base,
-            Saida.motoboy_id == motoboy_id,
-            Saida.codigo.isnot(None),
-            Saida.status == STATUS_AUSENTE,
-            exists(
-                select(1).where(
-                    SaidaHistorico.id_saida == Saida.id_saida,
-                    SaidaHistorico.evento == "ausente",
-                    func.date(SaidaHistorico.timestamp) == hoje,
-                )
-            ),
-        )
-    ) or 0
-    total_finalizado_hoje = int(finalizadas_hoje) + int(ausentes_hoje)
-    # Em atraso (D+1): considera data operacional da última ação válida.
-    atraso_d1 = sum(
-        1
-        for s in rows_pendentes
-        if (
-            (ts := timestamp_operacional_saida(ctx_map_pendentes.get(s.id_saida), s.timestamp))
-            and ts.date() < hoje
+    marcos_map = carregar_marcos_operacionais_fechamento(
+        db, [int(r.id_saida) for r in rows_pendentes_all]
+    )
+    pendentes, atraso_d1 = contar_pendentes_atraso_operacional(
+        [
+            timestamp_operacional_marcos(marcos_map.get(int(r.id_saida)), r.timestamp)
+            for r in rows_pendentes_all
+        ],
+        hoje,
+    )
+
+    ts_ini, ts_fim_excl = janela_timestamp_periodo(hoje, hoje)
+    subq_entregue_hoje = exists(
+        select(1).where(
+            SaidaHistorico.id_saida == Saida.id_saida,
+            SaidaHistorico.evento == "entregue",
+            SaidaHistorico.timestamp >= ts_ini,
+            SaidaHistorico.timestamp < ts_fim_excl,
         )
     )
+    subq_ausente_hoje = exists(
+        select(1).where(
+            SaidaHistorico.id_saida == Saida.id_saida,
+            SaidaHistorico.evento == "ausente",
+            SaidaHistorico.timestamp >= ts_ini,
+            SaidaHistorico.timestamp < ts_fim_excl,
+        )
+    )
+    # Uma round-trip para os quatro contadores de status (antes: 4 COUNTs).
+    contagens = db.execute(
+        select(
+            func.count()
+            .filter(and_(Saida.status == STATUS_ENTREGUE, subq_entregue_hoje))
+            .label("finalizadas_hoje"),
+            func.count()
+            .filter(and_(Saida.status == STATUS_AUSENTE, subq_ausente_hoje))
+            .label("ausentes_hoje"),
+            func.count().filter(Saida.status == STATUS_AUSENTE).label("ausentes"),
+            func.count()
+            .filter(Saida.status == STATUS_SAIU_PARA_ENTREGA)
+            .label("tem_saiu"),
+        ).where(
+            Saida.sub_base == sub_base,
+            Saida.motoboy_id == motoboy_id,
+            Saida.codigo.isnot(None),
+        )
+    ).one()
+    finalizadas_hoje = int(contagens.finalizadas_hoje or 0)
+    ausentes_hoje = int(contagens.ausentes_hoje or 0)
+    ausentes = int(contagens.ausentes or 0)
+    tem_saiu_para_entrega = int(contagens.tem_saiu or 0)
+    total_finalizado_hoje = finalizadas_hoje + ausentes_hoje
 
     valor_finalizado_hoje = _valor_finalizado_hoje_motoboy(
         db, sub_base=sub_base, motoboy_id=motoboy_id, hoje=hoje
