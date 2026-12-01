@@ -456,3 +456,25 @@ def janela_timestamp_periodo(inicio: date, fim: date) -> Tuple[datetime, datetim
     ts_ini = datetime.combine(inicio, time.min)
     ts_fim_excl = datetime.combine(fim + timedelta(days=1), time.min)
     return ts_ini, ts_fim_excl
+
+
+def contar_pendentes_atraso_operacional(
+    timestamps: Sequence[Optional[datetime]],
+    hoje: date,
+) -> Tuple[int, int]:
+    """Conta pendentes do dia e atraso D+1.
+
+    `timestamps` já deve vir da data operacional efetiva (None = excluído).
+    Retorna (pendentes_hoje, atraso_d1).
+    """
+    pendentes = 0
+    atraso = 0
+    for ts in timestamps:
+        if ts is None:
+            continue
+        dia = ts.date()
+        if dia == hoje:
+            pendentes += 1
+        elif dia < hoje:
+            atraso += 1
+    return pendentes, atraso
