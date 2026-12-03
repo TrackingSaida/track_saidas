@@ -23,6 +23,7 @@ from coleta_operacional_service import (
     atualizar_status_execucao,
     exigir_dia_programado,
     exigir_modo,
+    exigir_pode_marcar_sem_volume,
     obter_ou_criar_execucao,
     resolver_base,
     resolver_executor,
@@ -1148,6 +1149,15 @@ def criar_coleta_manual(
         data_operacao=payload.data,
         modo="coleta_manual",
     )
+    total_manual = int(payload.shopee or 0) + int(payload.mercado_livre or 0) + int(payload.avulso or 0)
+    if total_manual == 0:
+        exigir_pode_marcar_sem_volume(
+            db,
+            execucao=execucao,
+            base_nome=base_norm,
+            sub_base=sub_base,
+            data_operacao=payload.data,
+        )
     participante = db.scalar(
         select(ColetaExecucaoParticipante).where(
             ColetaExecucaoParticipante.execucao_id == execucao.id_execucao,
@@ -1172,7 +1182,7 @@ def criar_coleta_manual(
     participante.g_ml = g_ml_val
     participante.g_avulso = g_avulso_val
     participante.g_categorias = g_mapa
-    participante.sem_volume = payload.shopee + payload.mercado_livre + payload.avulso == 0
+    participante.sem_volume = total_manual == 0
     participante.status = "finalizado"
     participante.atualizado_em = datetime.datetime.now()
     participante.atualizado_por_user_id = current_user.id
@@ -1241,6 +1251,16 @@ def atualizar_coleta_manual(
         coleta.g_ml = payload.g_ml
     if payload.g_avulso is not None:
         coleta.g_avulso = payload.g_avulso
+    novo_total = int(coleta.shopee or 0) + int(coleta.mercado_livre or 0) + int(coleta.avulso or 0)
+    if novo_total == 0 and participante_atual and participante_atual.execucao:
+        exigir_pode_marcar_sem_volume(
+            db,
+            execucao=participante_atual.execucao,
+            base_nome=coleta.base,
+            sub_base=sub_base,
+            data_operacao=coleta.timestamp.date(),
+        )
+
     if "g_categorias" in payload.model_fields_set:
         g_mapa, g_tot = normalizar_g_categorias(
             db, sub_base, [i.model_dump() for i in (payload.g_categorias or [])]
@@ -1257,9 +1277,7 @@ def atualizar_coleta_manual(
         for campo in ("shopee", "mercado_livre", "avulso", "pacotes_g", "g_shopee", "g_ml", "g_avulso"):
             setattr(participante, campo, getattr(coleta, campo) or 0)
         participante.g_categorias = coleta.g_categorias
-        participante.sem_volume = (
-            int(coleta.shopee or 0) + int(coleta.mercado_livre or 0) + int(coleta.avulso or 0) == 0
-        )
+        participante.sem_volume = novo_total == 0
         participante.status = "finalizado"
         participante.versao += 1
         participante.atualizado_em = datetime.datetime.now()

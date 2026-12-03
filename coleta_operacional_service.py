@@ -60,6 +60,63 @@ def _quantidade_participante(item: ColetaExecucaoParticipante) -> int:
     return int(item.shopee or 0) + int(item.mercado_livre or 0) + int(item.avulso or 0)
 
 
+def execucao_tem_quantidade(execucao: ColetaExecucao) -> bool:
+    """True se algum participante da execução já tem pacote lançado."""
+    return any(_quantidade_participante(item) > 0 for item in (execucao.participantes or []))
+
+
+def base_dia_tem_leitura(
+    db: Session,
+    *,
+    sub_base: str,
+    base_nome: str,
+    data_operacao: date,
+) -> bool:
+    """True se já existe pacote (Saída) coletado na base no dia operacional."""
+    from models import Saida
+
+    nome = (base_nome or "").strip()
+    if not nome:
+        return False
+    existe = db.scalar(
+        select(Saida.id_saida)
+        .where(
+            Saida.sub_base == sub_base,
+            func.upper(Saida.base) == nome.upper(),
+            Saida.data == data_operacao,
+        )
+        .limit(1)
+    )
+    return existe is not None
+
+
+def exigir_pode_marcar_sem_volume(
+    db: Session,
+    *,
+    execucao: ColetaExecucao,
+    base_nome: str,
+    sub_base: str,
+    data_operacao: date,
+) -> None:
+    """
+    Sem volume só em base/dia sem pacote.
+    Recusa se já houver quantidade em participante ou leitura (Saída).
+    """
+    if execucao_tem_quantidade(execucao) or base_dia_tem_leitura(
+        db,
+        sub_base=sub_base,
+        base_nome=base_nome,
+        data_operacao=data_operacao,
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "VOLUME_EXISTENTE",
+                "message": "Esta base já possui pacotes coletados neste dia. Não é possível marcar sem volume.",
+            },
+        )
+
+
 def atualizar_status_execucao(execucao: ColetaExecucao) -> None:
     participantes = list(execucao.participantes or [])
     if any(getattr(item, "status", "finalizado") == "em_coleta" for item in participantes):
@@ -68,6 +125,9 @@ def atualizar_status_execucao(execucao: ColetaExecucao) -> None:
         # Sem participantes a execução deve ser removida pelo caller; não marca coletado.
         execucao.atualizado_em = datetime.now()
         return
+    elif any(_quantidade_participante(item) > 0 for item in participantes):
+        # Volume prevalece sobre flag sem_volume de outro participante.
+        execucao.status = "coletado"
     elif all(bool(item.sem_volume) for item in participantes):
         execucao.status = "sem_volume"
     else:
