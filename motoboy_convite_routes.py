@@ -25,7 +25,7 @@ from auth import get_current_user, get_password_hash
 from db import get_db
 from models import Motoboy, MotoboyCadastroConvite, MotoboyConvite, Owner, User
 from motoboy_cadastro_service import criar_motoboy
-from name_normalizer import normalize_person_name
+from name_normalizer import mensagem_celular_ja_cadastrado, normalize_person_name
 from validators_br import (
     is_cep_valido,
     is_cnpj_valido,
@@ -410,6 +410,7 @@ def cadastrar_motoboy(token: str, body: CadastroMotoboyIn, request: Request, db:
         return {"username": dados["username"], "nome": dados["nome"], "nome_owner": ""}
 
     ip = _client_ip(request)
+    sub_base: Optional[str] = None
     try:
         convite = _carregar_convite(db, token, travar=True)
         owner = _owner_da_sub_base(db, convite.sub_base) if convite else None
@@ -442,11 +443,18 @@ def cadastrar_motoboy(token: str, body: CadastroMotoboyIn, request: Request, db:
             select(User.id).where(func.lower(func.trim(User.email)) == dados["email"].lower()).limit(1)
         ):
             raise field_error(status.HTTP_409_CONFLICT, "email", "Este e-mail já está cadastrado.")
-        if db.scalar(
-            select(User.id).where(User.sub_base == sub_base, User.contato == dados["contato"]).limit(1)
-        ):
+        contato_existente = db.scalar(
+            select(User).where(User.sub_base == sub_base, User.contato == dados["contato"]).limit(1)
+        )
+        if contato_existente:
             raise field_error(
-                status.HTTP_409_CONFLICT, "contato", "Este celular já está cadastrado nesta base. Fale com o responsável."
+                status.HTTP_409_CONFLICT,
+                "contato",
+                mensagem_celular_ja_cadastrado(
+                    username=contato_existente.username,
+                    nome=contato_existente.nome,
+                    sobrenome=contato_existente.sobrenome,
+                ),
             )
         if db.scalar(
             select(Motoboy.id_motoboy).where(
@@ -490,6 +498,37 @@ def cadastrar_motoboy(token: str, body: CadastroMotoboyIn, request: Request, db:
     except IntegrityError as e:
         db.rollback()
         logger.warning("Conflito ao autocadastrar motoboy: %s", e)
+        msg = str(getattr(e, "orig", e)).lower()
+        if "contato" in msg:
+            existente = None
+            if sub_base:
+                existente = db.scalar(
+                    select(User).where(User.sub_base == sub_base, User.contato == dados["contato"]).limit(1)
+                )
+            if existente:
+                raise field_error(
+                    status.HTTP_409_CONFLICT,
+                    "contato",
+                    mensagem_celular_ja_cadastrado(
+                        username=existente.username,
+                        nome=existente.nome,
+                        sobrenome=existente.sobrenome,
+                    ),
+                )
+            raise field_error(
+                status.HTTP_409_CONFLICT,
+                "contato",
+                "Este celular já está cadastrado nesta base. Fale com o responsável.",
+            )
+        if "username" in msg:
+            raise field_error(
+                status.HTTP_409_CONFLICT,
+                "username",
+                "Este usuário já está em uso. Escolha outro.",
+                sugestoes=sugerir_usernames(dados["username"], lambda c: _username_em_uso(db, c)),
+            )
+        if "email" in msg:
+            raise field_error(status.HTTP_409_CONFLICT, "email", "Este e-mail já está cadastrado.")
         raise field_error(status.HTTP_409_CONFLICT, None, "Não foi possível concluir o cadastro. Revise os dados.")
     except Exception:
         db.rollback()

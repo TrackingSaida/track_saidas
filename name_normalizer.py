@@ -63,3 +63,17 @@ def format_person_full_name(
 def person_name_sort_key(value: Optional[str]) -> str:
     """Chave de ordenação alfabética pt-BR (casefold)."""
     return (value or "").strip().casefold()
+
+
+def mensagem_celular_ja_cadastrado(
+    *,
+    username: Optional[str] = None,
+    nome: Optional[str] = None,
+    sobrenome: Optional[str] = None,
+) -> str:
+    """Mensagem de conflito de celular citando o usuário da mesma base."""
+    uname = (username or "").strip() or "—"
+    nome_exib = format_person_full_name(nome, sobrenome)
+    if nome_exib and nome_exib.casefold() != uname.casefold():
+        return f"Este celular já está cadastrado no usuário {uname} ({nome_exib})."
+    return f"Este celular já está cadastrado no usuário {uname}."
