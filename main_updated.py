@@ -238,6 +238,7 @@ from seller_portal_routes import router as seller_portal_router
 from avulso_campos_routes import router_config as avulso_campos_config_router
 from avulso_campos_routes import router_avulsos as avulsos_router
 from entradas_routes import router as entradas_router
+from leituras_remocao_routes import router as leituras_remocao_router
 from conferencia_saida_routes import router as conferencia_saida_router
 from conferencia_saida_routes import router_sessoes as sessoes_saida_router
 from mobile_push_routes import router as mobile_push_router
@@ -276,6 +277,7 @@ app.include_router(saidas_router,       prefix=API_PREFIX)
 app.include_router(pedidos_router,      prefix=API_PREFIX)
 app.include_router(acompanhamento_router, prefix=API_PREFIX)
 app.include_router(entradas_router, prefix=API_PREFIX)
+app.include_router(leituras_remocao_router, prefix=API_PREFIX)
 app.include_router(conferencia_saida_router, prefix=API_PREFIX)
 app.include_router(sessoes_saida_router, prefix=API_PREFIX)
 app.include_router(mobile_entregas_router, prefix=API_PREFIX)
