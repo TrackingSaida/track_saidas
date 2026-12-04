@@ -15,6 +15,7 @@ from saida_operacional_pure import (
     FALLBACK_ACAO_HISTORICO_ANTERIOR,
     evento_tecnico_nao_substitui_acao,
     rotulo_acao_evento,
+    rotulo_leitura_removida,
     rotulo_situacao,
 )
 
@@ -129,6 +130,8 @@ def listar_historico_saida(db: Session, id_saida: int) -> List[SaidaHistoricoIte
         if evento_norm == "devolucao":
             base_nome = str(data.get("sub_base_nome") or "").strip()
             acao_label = f"Devolvido à {base_nome}" if base_nome else "Devolvido à base"
+        if evento_norm == "leitura_removida":
+            acao_label = rotulo_leitura_removida(str(data.get("fluxo") or "").strip() or None)
         acao_label = rotulo_evento_payload(evento_norm, data) or acao_label
         if evento_tecnico_nao_substitui_acao(evento_norm):
             acao_label = acao_label or "Sincronização registrada"

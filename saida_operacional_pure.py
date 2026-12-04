@@ -96,6 +96,9 @@ ROTULOS_ACAO = {
     "etiqueta_expirada": "Etiqueta expirada",
     "leitura_saida": "Leu pacote para saída",
     "leitura_removida": "Removeu leitura",
+    "leitura_removida_saida": "Removeu leitura de saída",
+    "leitura_removida_entrada": "Removeu leitura de entrada",
+    "leitura_removida_coleta": "Removeu leitura de coleta",
     "sessao_leitura_finalizada": "Finalizou leitura de saída",
     "saida_confirmada": "Confirmou início da entrega",
     "saida_removida_antes_confirmacao": "Removeu antes de começar entrega",
@@ -391,6 +394,18 @@ def apresentar_situacao_acao(
         "situacao": status,
         "situacao_label": rotulo_situacao(status),
     }
+
+
+def rotulo_leitura_removida(fluxo: Optional[str] = None) -> str:
+    """Rótulo amigável do evento leitura_removida conforme o fluxo removido."""
+    chave = (fluxo or "").strip().lower()
+    if chave == "saida":
+        return ROTULOS_ACAO["leitura_removida_saida"]
+    if chave == "entrada":
+        return ROTULOS_ACAO["leitura_removida_entrada"]
+    if chave == "coleta":
+        return ROTULOS_ACAO["leitura_removida_coleta"]
+    return ROTULOS_ACAO["leitura_removida"]
 
 
 def rotulo_acao_evento(
