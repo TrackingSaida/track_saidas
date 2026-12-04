@@ -1,5 +1,18 @@
 # Migrações
 
+## leitura_remocoes.sql
+
+**Obrigatória antes** do deploy da remoção unificada de leitura (entrada/saída). Sem ela a API
+responde **500** ao apagar um registro criado pela leitura, porque o modelo grava auditoria em
+`leitura_remocoes`. Aditiva e idempotente (`CREATE TABLE IF NOT EXISTS`).
+
+- Tabela `leitura_remocoes`: trilha de remoção quando a saída é apagada.
+- Coleta continua usando `coleta_leitura_remocoes`.
+
+```bash
+psql "$DATABASE_URL" -f migrations/leitura_remocoes.sql
+```
+
 ## coleta_transferida_data_operacional.sql
 
 Correção de dados, não de estrutura. Rode no banco que já teve transferência de base

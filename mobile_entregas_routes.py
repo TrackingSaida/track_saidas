@@ -5169,41 +5169,25 @@ def deletar_entrega_mobile(
     user: User = Depends(get_current_motoboy),
 ):
     """
-    Remove definitivamente a saída do próprio motoboy.
-    Reaproveita a mesma regra de janela de exclusão (24h) da web.
+    Remove a leitura de saída do próprio motoboy pela regra unificada
+    (só enquanto o pacote não avançou).
     """
-    s = _get_saida_for_motoboy(db, id_saida, user.motoboy_id, user.sub_base)
-    status_norm = normalizar_status_saida(s.status)
-    if _status_esta_finalizado(status_norm):
-        raise HTTPException(status_code=422, detail=_status_finalizado_detail(s, status_norm))
-    _check_delete_window_or_409(s.timestamp)
+    # Garante escopo do motoboy antes da regra unificada.
+    _get_saida_for_motoboy(db, id_saida, user.motoboy_id, user.sub_base)
     try:
-        db.add(
-            SaidaHistorico(
-                id_saida=s.id_saida,
-                evento="removido_sem_inicio",
-                status_anterior=s.status,
-                status_novo=s.status,
-                motoboy_id_anterior=s.motoboy_id,
-                motoboy_id_novo=None,
-                user_id=user.id,
-            )
-        )
-        encerrar_item_da_operacao_anterior(
+        from leitura_remocao_service import remover_leitura_por_id
+
+        remover_leitura_por_id(
             db,
-            sub_base=user.sub_base,
-            motoboy_id=s.motoboy_id,
+            sub_base=user.sub_base or "",
+            current_user=user,
             id_saida=id_saida,
-            motivo="DESATRIBUIDO",
-            user_id=getattr(user, "id", None),
+            fluxo_esperado="saida",
+            motivo="Remoção de leitura pelo app do entregador",
         )
-        s.motoboy_id = None
-        if (
-            not fluxo_confirmacao_ativo(db, user.sub_base or "")
-            and normalizar_status_saida(s.status) in (STATUS_SAIU_PARA_ENTREGA, STATUS_EM_ROTA)
-        ):
-            s.status = STATUS_SAIU_PARA_ENTREGA
-        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
     except Exception:
         db.rollback()
         raise HTTPException(status_code=500, detail="Erro ao deletar saída.")
