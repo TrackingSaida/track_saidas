@@ -124,9 +124,6 @@ def test_avaliar_saida_ok(monkeypatch):
         lambda *a, **k: SimpleNamespace(id=2, user_id=7, status_anterior="coletado"),
     )
     monkeypatch.setattr(
-        "leitura_remocao_service._sessao_confirmada_bloqueia", lambda *a, **k: False
-    )
-    monkeypatch.setattr(
         "leitura_remocao_service._tem_eventos_posteriores", lambda *a, **k: False
     )
     monkeypatch.setattr(
@@ -193,9 +190,6 @@ def test_avaliar_saida_criou_pacote(monkeypatch):
         lambda *a, **k: SimpleNamespace(id=4, user_id=7, status_anterior=None),
     )
     monkeypatch.setattr(
-        "leitura_remocao_service._sessao_confirmada_bloqueia", lambda *a, **k: False
-    )
-    monkeypatch.setattr(
         "leitura_remocao_service._tem_eventos_posteriores", lambda *a, **k: False
     )
     monkeypatch.setattr(
@@ -209,8 +203,9 @@ def test_avaliar_saida_criou_pacote(monkeypatch):
     assert out["efeito"] == "apagar_registro"
 
 
-def test_avaliar_saida_sessao_confirmada_bloqueia(monkeypatch):
-    saida = _saida(status="SAIU_PARA_ENTREGA", motoboy_id=3)
+def test_avaliar_saida_sessao_confirmada_permite_correcao(monkeypatch):
+    """Após finalizar/confirmar sessão, ainda pode remover enquanto status for saída."""
+    saida = _saida(status="SAIU_PARA_ENTREGA", motoboy_id=3, id_coleta=1)
     db = MagicMock()
     monkeypatch.setattr(
         "leitura_remocao_service._dono_da_leitura", lambda *a, **k: (7, "operador")
@@ -220,12 +215,47 @@ def test_avaliar_saida_sessao_confirmada_bloqueia(monkeypatch):
         lambda *a, **k: SimpleNamespace(id=5, user_id=7, status_anterior="NA_BASE"),
     )
     monkeypatch.setattr(
-        "leitura_remocao_service._sessao_confirmada_bloqueia", lambda *a, **k: True
+        "leitura_remocao_service._tem_eventos_posteriores", lambda *a, **k: True
+    )
+    # Eventos de ciclo de sessão/conferência não bloqueiam.
+    db.scalars.return_value.all.return_value = [
+        SimpleNamespace(evento="sessao_leitura_finalizada"),
+        SimpleNamespace(evento="saida_confirmada"),
+        SimpleNamespace(evento="saida_conferida"),
+    ]
+    monkeypatch.setattr(
+        "leitura_remocao_service._pacote_criado_pela_leitura", lambda *a, **k: False
+    )
+    monkeypatch.setattr(
+        "leitura_remocao_service._fechamento_bloqueia_remocao", lambda *a, **k: None
     )
 
     out = avaliar_remocao_leitura(db, saida=saida, current_user=_user())
+    assert out["pode_remover"] is True
+    assert out["fluxo"] == FLUXO_SAIDA
+
+
+def test_avaliar_saida_evento_entregue_bloqueia(monkeypatch):
+    saida = _saida(status="SAIU_PARA_ENTREGA", motoboy_id=3, id_coleta=1)
+    db = MagicMock()
+    monkeypatch.setattr(
+        "leitura_remocao_service._dono_da_leitura", lambda *a, **k: (7, "operador")
+    )
+    monkeypatch.setattr(
+        "leitura_remocao_service._ultimo_evento_leitura",
+        lambda *a, **k: SimpleNamespace(id=5, user_id=7, status_anterior="NA_BASE"),
+    )
+    monkeypatch.setattr(
+        "leitura_remocao_service._tem_eventos_posteriores", lambda *a, **k: True
+    )
+    db.scalars.return_value.all.return_value = [
+        SimpleNamespace(evento="saida_confirmada"),
+        SimpleNamespace(evento="entregue"),
+    ]
+
+    out = avaliar_remocao_leitura(db, saida=saida, current_user=_user())
     assert out["pode_remover"] is False
-    assert "sessão" in (out["motivo_bloqueio"] or "").lower()
+    assert "posteriores" in (out["motivo_bloqueio"] or "").lower()
 
 
 def test_avaliar_coleta_delega(monkeypatch):
@@ -291,9 +321,6 @@ def test_avaliar_admin_remove_leitura_de_outro(monkeypatch):
     monkeypatch.setattr(
         "leitura_remocao_service._ultimo_evento_leitura",
         lambda *a, **k: SimpleNamespace(id=7, user_id=55, status_anterior="coletado"),
-    )
-    monkeypatch.setattr(
-        "leitura_remocao_service._sessao_confirmada_bloqueia", lambda *a, **k: False
     )
     monkeypatch.setattr(
         "leitura_remocao_service._tem_eventos_posteriores", lambda *a, **k: False

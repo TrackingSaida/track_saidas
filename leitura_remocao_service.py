@@ -16,8 +16,6 @@ from models import (
     Saida,
     SaidaDetail,
     SaidaHistorico,
-    SaidaSessao,
-    SaidaSessaoItem,
     User,
 )
 from saida_operacional_pure import rotulo_situacao
@@ -198,29 +196,6 @@ def _tem_eventos_posteriores(
         )
     count = db.scalar(stmt)
     return bool(count and int(count) > 0)
-
-
-def _sessao_confirmada_bloqueia(db: Session, *, id_saida: int) -> bool:
-    from saida_sessao_service import ESTADO_FINALIZADA
-
-    item = db.scalar(
-        select(SaidaSessaoItem)
-        .where(
-            SaidaSessaoItem.id_saida == id_saida,
-            SaidaSessaoItem.ativo_operacional.is_(True),
-        )
-        .order_by(SaidaSessaoItem.id.desc())
-        .limit(1)
-    )
-    if item is None:
-        return False
-    sessao = db.get(SaidaSessao, item.sessao_id)
-    if sessao is None:
-        return False
-    if sessao.estado == ESTADO_FINALIZADA:
-        return True
-    # Confirmação de saída pode gravar confirmada_em mantendo estado ABERTA.
-    return getattr(sessao, "confirmada_em", None) is not None
 
 
 def _fechamento_bloqueia_remocao(db: Session, *, saida: Saida) -> Optional[str]:
@@ -426,22 +401,15 @@ def avaliar_remocao_leitura(
             "id_saida": saida.id_saida,
             "codigo": saida.codigo,
         }
-    if _sessao_confirmada_bloqueia(db, id_saida=saida.id_saida):
-        return {
-            "pode_remover": False,
-            "motivo_bloqueio": "A sessão de saída já foi confirmada.",
-            "fluxo": fluxo,
-            "efeito": None,
-            "id_saida": saida.id_saida,
-            "codigo": saida.codigo,
-        }
+    # Sessão finalizada/confirmada NÃO bloqueia remoção: operador pode corrigir bip
+    # enquanto o pacote ainda está em status de saída (não entregue/ocorrência/rota).
     if evento is not None and _tem_eventos_posteriores(
         db,
         id_saida=saida.id_saida,
         apos_evento_id=evento.id,
         eventos_leitura=EVENTOS_LEITURA_SAIDA,
     ):
-        # Permitir eventos de sessão/leitura do próprio ciclo; bloquear progresso real.
+        # Ciclo de sessão/conferência é permitido; progresso real (rota/entrega) bloqueia.
         posteriores = db.scalars(
             select(SaidaHistorico).where(
                 SaidaHistorico.id_saida == saida.id_saida,
@@ -455,9 +423,6 @@ def avaliar_remocao_leitura(
             "entregue",
             "ausente",
             "cancelado",
-            "saida_confirmada",
-            "sessao_leitura_finalizada",
-            "saida_conferida",
         }
         if any((h.evento or "") in bloqueantes for h in posteriores):
             return {
