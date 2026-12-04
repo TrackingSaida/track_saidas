@@ -390,6 +390,29 @@ class ColetaLeituraRemocao(Base):
     criado_em = Column(DateTime(timezone=False), nullable=False, server_default=func.now())
 
 
+class LeituraRemocao(Base):
+    """Auditoria de remoção de leitura (entrada/saída) quando a saída é apagada."""
+
+    __tablename__ = "leitura_remocoes"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    sub_base = Column(Text, nullable=False)
+    fluxo = Column(Text, nullable=False)
+    id_saida = Column(BigInteger, nullable=False)
+    codigo = Column(Text, nullable=False)
+    servico = Column(Text, nullable=True)
+    base = Column(Text, nullable=True)
+    data_operacao = Column(Date, nullable=True)
+    motoboy_id = Column(BigInteger, nullable=True)
+    operador_user_id = Column(BigInteger, nullable=True)
+    operador_username = Column(Text, nullable=True)
+    removido_por_user_id = Column(BigInteger, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    removido_por_username = Column(Text, nullable=False)
+    efeito = Column(Text, nullable=False)
+    motivo = Column(Text, nullable=True)
+    criado_em = Column(DateTime(timezone=False), nullable=False, server_default=func.now())
+
+
 # ==========================
 # Tabela: base (preços por base/sub_base)
 # ==========================

@@ -53,7 +53,6 @@ from models import (
 from coleta_leituras_service import (
     _garantir_nao_fechado,
     listar_leituras,
-    remover_leitura,
     resumo_base_dia,
     transferir_base_coleta,
 )
@@ -644,12 +643,15 @@ def deletar_leitura_coleta(
     exigir_modo(db, sub_base, "codigo")
     resolver_executor(db, current_user)
     try:
-        return remover_leitura(
+        from leitura_remocao_service import remover_leitura_por_id
+
+        return remover_leitura_por_id(
             db,
             sub_base=sub_base,
             current_user=current_user,
             id_saida=id_saida,
             motivo=motivo,
+            fluxo_esperado="coleta",
         )
     except HTTPException:
         db.rollback()
