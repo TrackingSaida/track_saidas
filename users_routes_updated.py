@@ -13,7 +13,7 @@ from sqlalchemy import select, func
 from sqlalchemy.exc import SQLAlchemyError, IntegrityError
 
 from db import get_db
-from name_normalizer import normalize_person_name
+from name_normalizer import mensagem_celular_ja_cadastrado, normalize_person_name
 from auth import get_current_user, get_password_hash, verify_password, DEFAULT_PASSWORD, revoke_motoboy_refresh_tokens_for_user, bump_motoboy_claims_version
 from entregador_legado_sync import (
     limpar_legado_entregador_ao_excluir_usuario,
@@ -621,7 +621,7 @@ def create_user(
         if _username_exists_in_sub_base(db, sub_base, username_check):
             raise HTTPException(409, "Já existe um usuário com esse username nesta sub_base.")
 
-    # Contato único (telefone/celular) — mesma sub_base
+    # Contato único (telefone/celular) — mesma sub_base/owner
     contato_val = (body.contato or "").strip()
     if not contato_val:
         raise HTTPException(422, "Contato é obrigatório.")
@@ -632,7 +632,14 @@ def create_user(
         )
     )
     if exists_contato:
-        raise HTTPException(409, "Contato já existe para esta sub_base.")
+        raise HTTPException(
+            409,
+            mensagem_celular_ja_cadastrado(
+                username=exists_contato.username,
+                nome=exists_contato.nome,
+                sobrenome=exists_contato.sobrenome,
+            ),
+        )
 
     # --- ROLE 4 (Motoboy): campos de endereço opcionais (motoboy provisório) ---
 
@@ -682,7 +689,19 @@ def create_user(
         if "email" in msg and ("already exists" in msg or "duplicate key" in msg):
             raise HTTPException(409, "Email já existe.")
         if "contato" in msg and ("already exists" in msg or "duplicate key" in msg):
-            raise HTTPException(409, "Contato já existe para esta sub_base.")
+            existente = db.scalar(
+                select(User).where(User.contato == contato_val, User.sub_base == sub_base).limit(1)
+            )
+            if existente:
+                raise HTTPException(
+                    409,
+                    mensagem_celular_ja_cadastrado(
+                        username=existente.username,
+                        nome=existente.nome,
+                        sobrenome=existente.sobrenome,
+                    ),
+                )
+            raise HTTPException(409, "Este celular já está cadastrado nesta base.")
         logger.exception("Erro de integridade ao criar usuário: %s", e)
         raise HTTPException(409, "Conflito de dados ao criar usuário.")
     except Exception as e:
@@ -1064,6 +1083,28 @@ def admin_update_user(
         _assert_email_unique(db, email_val, exclude_user_id=user.id)
         updates["email"] = email_val
 
+    if "contato" in updates:
+        contato_val = (updates.get("contato") or "").strip()
+        if not contato_val:
+            raise HTTPException(422, "Contato é obrigatório.")
+        contato_existente = db.scalar(
+            select(User).where(
+                User.contato == contato_val,
+                User.sub_base == (user.sub_base or current_user.sub_base),
+                User.id != user.id,
+            ).limit(1)
+        )
+        if contato_existente:
+            raise HTTPException(
+                409,
+                mensagem_celular_ja_cadastrado(
+                    username=contato_existente.username,
+                    nome=contato_existente.nome,
+                    sobrenome=contato_existente.sobrenome,
+                ),
+            )
+        updates["contato"] = contato_val
+
     for field, value in updates.items():
         if field in user_fields:
             setattr(user, field, value)
@@ -1207,7 +1248,26 @@ def admin_update_user(
         if "email" in msg and ("already exists" in msg or "duplicate key" in msg):
             raise HTTPException(409, "Email já existe.")
         if "contato" in msg and ("already exists" in msg or "duplicate key" in msg):
-            raise HTTPException(409, "Contato já existe para esta sub_base.")
+            contato_val = (getattr(user, "contato", None) or "").strip()
+            existente = None
+            if contato_val:
+                existente = db.scalar(
+                    select(User).where(
+                        User.contato == contato_val,
+                        User.sub_base == (user.sub_base or current_user.sub_base),
+                        User.id != user.id,
+                    ).limit(1)
+                )
+            if existente:
+                raise HTTPException(
+                    409,
+                    mensagem_celular_ja_cadastrado(
+                        username=existente.username,
+                        nome=existente.nome,
+                        sobrenome=existente.sobrenome,
+                    ),
+                )
+            raise HTTPException(409, "Este celular já está cadastrado nesta base.")
         logger.exception("Erro de integridade ao atualizar usuário id=%s: %s", user_id, e)
         raise HTTPException(409, "Conflito de dados ao atualizar usuário.")
 
@@ -1312,9 +1372,22 @@ def update_current_user(
         if not contato:
             raise HTTPException(400, "Contato não pode ser vazio.")
 
-        exists = db.query(User).filter(User.contato == contato, User.id != db_user.id).first()
+        exists = db.scalar(
+            select(User).where(
+                User.contato == contato,
+                User.sub_base == db_user.sub_base,
+                User.id != db_user.id,
+            ).limit(1)
+        )
         if exists:
-            raise HTTPException(409, "Contato já em uso.")
+            raise HTTPException(
+                409,
+                mensagem_celular_ja_cadastrado(
+                    username=exists.username,
+                    nome=exists.nome,
+                    sobrenome=exists.sobrenome,
+                ),
+            )
         db_user.contato = contato
 
     if "email" in payload.model_fields_set:
