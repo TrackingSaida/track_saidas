@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from typing import Any, Optional
 
@@ -522,6 +523,33 @@ def _apagar_saida(db: Session, *, saida: Saida) -> None:
     db.delete(saida)
 
 
+def _payload_historico_remocao(fluxo: str) -> str:
+    return json.dumps({"fluxo": (fluxo or "").strip().lower()}, ensure_ascii=False)
+
+
+def _gravar_historico_remocao(
+    db: Session,
+    *,
+    saida: Saida,
+    current_user: User,
+    fluxo: str,
+    status_novo: Optional[str],
+) -> None:
+    """Registra evento explícito de remoção no histórico operacional."""
+    db.add(
+        SaidaHistorico(
+            id_saida=saida.id_saida,
+            evento="leitura_removida",
+            status_anterior=saida.status,
+            status_novo=status_novo,
+            motoboy_id_anterior=saida.motoboy_id,
+            motoboy_id_novo=None,
+            user_id=getattr(current_user, "id", None),
+            payload=_payload_historico_remocao(fluxo),
+        )
+    )
+
+
 def _gravar_audit_delete(
     db: Session,
     *,
@@ -636,6 +664,14 @@ def remover_leitura_por_id(
     codigo = saida.codigo or ""
 
     if apagar:
+        # Histórico órfão preservado após apagar o registro (trilha auditável).
+        _gravar_historico_remocao(
+            db,
+            saida=saida,
+            current_user=current_user,
+            fluxo=fluxo,
+            status_novo=None,
+        )
         _gravar_audit_delete(
             db,
             sub_base=sub_base,
@@ -678,16 +714,12 @@ def remover_leitura_por_id(
     else:
         status_ant = STATUS_NA_BASE
     motoboy_ant = saida.motoboy_id
-    db.add(
-        SaidaHistorico(
-            id_saida=saida.id_saida,
-            evento="leitura_removida",
-            status_anterior=saida.status,
-            status_novo=status_ant,
-            motoboy_id_anterior=motoboy_ant,
-            motoboy_id_novo=None,
-            user_id=getattr(current_user, "id", None),
-        )
+    _gravar_historico_remocao(
+        db,
+        saida=saida,
+        current_user=current_user,
+        fluxo=fluxo,
+        status_novo=status_ant,
     )
     if motoboy_ant:
         encerrar_item_da_operacao_anterior(

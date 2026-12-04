@@ -369,3 +369,95 @@ def test_avaliar_fluxo_esperado_bloqueia_outra_etapa(monkeypatch):
     )
     assert out["pode_remover"] is False
     assert out["fluxo"] == FLUXO_ENTRADA
+
+
+def _stub_deps_remocao(monkeypatch):
+    import sys
+    import types
+
+    active = types.ModuleType("active_route_sync")
+    active.encerrar_item_da_operacao_anterior = lambda *a, **k: None
+    monkeypatch.setitem(sys.modules, "active_route_sync", active)
+
+    sessao = types.ModuleType("saida_sessao_service")
+    sessao.invalidar_vinculo_operacional = lambda *a, **k: None
+    monkeypatch.setitem(sys.modules, "saida_sessao_service", sessao)
+
+    listar = types.ModuleType("saidas_listar_service")
+    listar.invalidate_listar_cache = lambda *a, **k: None
+    monkeypatch.setitem(sys.modules, "saidas_listar_service", listar)
+
+
+def test_remover_saida_desatribuir_grava_historico_leitura_removida(monkeypatch):
+    saida = _saida(status="SAIU_PARA_ENTREGA", motoboy_id=3, id_coleta=5, codigo="BR1")
+    db = MagicMock()
+    db.scalar.side_effect = [None, saida]
+    _stub_deps_remocao(monkeypatch)
+
+    monkeypatch.setattr(
+        "leitura_remocao_service.avaliar_remocao_leitura",
+        lambda *a, **k: {
+            "pode_remover": True,
+            "fluxo": FLUXO_SAIDA,
+            "apagar": False,
+            "status_anterior": "coletado",
+            "efeito": "desatribuir_reverter_para_coletado",
+        },
+    )
+    monkeypatch.setattr(
+        "leitura_remocao_service._dono_da_leitura", lambda *a, **k: (7, "operador")
+    )
+
+    out = remover_leitura_por_id(
+        db, sub_base="SB", current_user=_user(), id_saida=10
+    )
+    assert out["removido"] is True
+    assert out["efeito"] == "desatribuir_reverter_para_coletado"
+    assert saida.status == "coletado"
+    assert saida.motoboy_id is None
+
+    hist = next(
+        (c.args[0] for c in db.add.call_args_list if getattr(c.args[0], "evento", None) == "leitura_removida"),
+        None,
+    )
+    assert hist is not None
+    assert hist.status_novo == "coletado"
+    assert '"fluxo": "saida"' in (hist.payload or "")
+
+
+def test_remover_entrada_apagar_grava_historico_antes_de_apagar(monkeypatch):
+    saida = _saida(status="NA_BASE", codigo="BR2")
+    db = MagicMock()
+    db.scalar.side_effect = [None, saida]
+    _stub_deps_remocao(monkeypatch)
+
+    monkeypatch.setattr(
+        "leitura_remocao_service.avaliar_remocao_leitura",
+        lambda *a, **k: {
+            "pode_remover": True,
+            "fluxo": FLUXO_ENTRADA,
+            "apagar": True,
+            "status_anterior": None,
+            "efeito": "apagar_registro",
+        },
+    )
+    monkeypatch.setattr(
+        "leitura_remocao_service._dono_da_leitura", lambda *a, **k: (7, "operador")
+    )
+    monkeypatch.setattr(
+        "leitura_remocao_service._apagar_saida", lambda *a, **k: None
+    )
+
+    out = remover_leitura_por_id(
+        db, sub_base="SB", current_user=_user(), id_saida=10
+    )
+    assert out["removido"] is True
+    assert out["efeito"] == "apagar_registro"
+
+    eventos = [
+        c.args[0]
+        for c in db.add.call_args_list
+        if getattr(c.args[0], "evento", None) == "leitura_removida"
+    ]
+    assert len(eventos) == 1
+    assert '"fluxo": "entrada"' in (eventos[0].payload or "")
