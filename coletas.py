@@ -570,13 +570,49 @@ def registrar_coleta_em_lote(
         if it.codigo not in existing_by_codigo or it.codigo in etiquetado_codigos
     ]
 
+    def _raise_ja_coletado(codigo_dup: str) -> None:
+        saida_dup = existing_by_codigo.get(codigo_dup)
+        base_origem = (getattr(saida_dup, "base", None) or "").strip() if saida_dup else ""
+        base_destino = (payload.base or "").strip()
+        origem_key = base_origem.upper()
+        destino_key = base_destino.upper()
+        if (
+            saida_dup is not None
+            and origem_key
+            and destino_key
+            and origem_key != destino_key
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "COLETADO_OUTRA_BASE",
+                    "codigo": codigo_dup,
+                    "id_saida": int(saida_dup.id_saida),
+                    "base_origem": base_origem,
+                    "base_destino": base_destino,
+                    "message": (
+                        f"Já coletado para {base_origem}. "
+                        f"Deseja transferir para {base_destino}?"
+                    ),
+                },
+            )
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "JA_COLETADO",
+                "codigo": codigo_dup,
+                "id_saida": int(saida_dup.id_saida) if saida_dup is not None else None,
+                "base_origem": base_origem or base_destino,
+                "base_destino": base_destino,
+                "message": f"Código '{codigo_dup}' já coletado.",
+            },
+        )
+
     if truly_dup and not novos_itens and not codigos_qr_atualizados:
-        # Compatível com comportamento antigo
-        raise HTTPException(409, f"Código '{truly_dup[0]}' já coletado.")
+        _raise_ja_coletado(truly_dup[0])
 
     if truly_dup and novos_itens:
-        # Lote misto com duplicata real: mantém falha explícita
-        raise HTTPException(409, f"Código '{truly_dup[0]}' já coletado.")
+        _raise_ja_coletado(truly_dup[0])
 
     if not novos_itens and codigos_qr_atualizados:
         totais = obter_totais_por_nome_base(
