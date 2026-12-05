@@ -28,6 +28,7 @@ from coleta_operacional_service import (
     encerrar_coletas_dias_anteriores,
     exige_confirmacao_ajudar,
     exigir_dia_programado,
+    exigir_coleta_ativa,
     exigir_modo,
     liberar_participacao_vazia,
     liberar_participacoes_vazias_do_usuario,
@@ -959,10 +960,15 @@ def lancar_manual(
     current_user: User = Depends(get_current_user),
 ):
     sub_base = _sub_base(db, current_user)
-    exigir_modo(db, sub_base, "coleta_manual")
-    _validar_data_edicao(current_user, body.data_operacao, body.origem_cliente)
+    # Sem volume marca ausência de pacotes e não é lançamento manual por quantidades:
+    # liberar em qualquer modo ativo (codigo / coleta_manual / ambos).
     if body.sem_volume:
+        modo_execucao = exigir_coleta_ativa(db, sub_base)
         _exigir_sem_volume_permitido(current_user)
+    else:
+        exigir_modo(db, sub_base, "coleta_manual")
+        modo_execucao = "coleta_manual"
+    _validar_data_edicao(current_user, body.data_operacao, body.origem_cliente)
     if body.client_request_id:
         existente_request = db.scalar(
             select(ColetaExecucaoParticipante).where(
@@ -989,7 +995,7 @@ def lancar_manual(
         sub_base=sub_base,
         base=base,
         data_operacao=body.data_operacao,
-        modo="coleta_manual",
+        modo=modo_execucao,
     )
     existente = db.scalar(
         select(ColetaExecucaoParticipante).where(
@@ -1090,7 +1096,12 @@ def editar_participante(
     current_user: User = Depends(get_current_user),
 ):
     sub_base = _sub_base(db, current_user)
-    exigir_modo(db, sub_base, "coleta_manual")
+    # Mesma regra do POST /manual: sem volume não exige modo coleta_manual.
+    if body.sem_volume:
+        exigir_coleta_ativa(db, sub_base)
+        _exigir_sem_volume_permitido(current_user)
+    else:
+        exigir_modo(db, sub_base, "coleta_manual")
     participante = db.get(ColetaExecucaoParticipante, id_participante)
     if not participante or participante.sub_base != sub_base:
         raise HTTPException(404, "Lançamento não encontrado.")
@@ -1116,8 +1127,6 @@ def editar_participante(
     participante.g_ml = g_m
     participante.g_avulso = g_a
     participante.g_categorias = g_mapa
-    if body.sem_volume:
-        _exigir_sem_volume_permitido(current_user)
     participante.sem_volume = body.sem_volume
     participante.versao += 1
     participante.atualizado_em = datetime.now()

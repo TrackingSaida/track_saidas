@@ -252,6 +252,14 @@ def exigir_modo(db: Session, sub_base: str, esperado: str) -> None:
         )
 
 
+def exigir_coleta_ativa(db: Session, sub_base: str) -> str:
+    """Garante que a coleta do owner não está desativada; retorna o modo atual."""
+    atual = modo_coleta(db, sub_base)
+    if atual == "desativado":
+        raise HTTPException(403, "Coleta indisponível. O owner está com a coleta desativada.")
+    return atual
+
+
 def resolver_base(db: Session, sub_base: str, *, base_id: Optional[int] = None, nome: Optional[str] = None) -> BasePreco:
     stmt = select(BasePreco).where(BasePreco.sub_base == sub_base)
     if base_id is not None:
