@@ -3446,6 +3446,11 @@ def atualizar_saida(
                 detail=detail_row,
             )
             raise_if_campos_obrigatorios_faltando(faltantes)
+        # Com motoboy, não persistir legado "saiu": a listagem mobile de pendentes
+        # só reconhece SAIU_PARA_ENTREGA/EM_ROTA (e leitura defensiva de "saiu").
+        from saida_operacional_pure import status_persistido_com_motoboy
+
+        novo_status = status_persistido_com_motoboy(novo_status, motoboy_id=obj.motoboy_id)
         payload_changed["status"] = payload_changed["status"] or (novo_status != normalizar_status_saida(obj.status))
         obj.status = novo_status
 
