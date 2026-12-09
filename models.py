@@ -1703,7 +1703,9 @@ class MobileTelemetryEvent(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     event_at = Column(DateTime(timezone=True), nullable=True)
     event_name = Column(Text, nullable=False)
-    motoboy_id = Column(BigInteger, nullable=False)
+    # Motoboy (role 4) preenche motoboy_id; staff/coletador preenche user_id.
+    motoboy_id = Column(BigInteger, nullable=True)
+    user_id = Column(BigInteger, nullable=True)
     sub_base = Column(Text, nullable=False)
     owner_id = Column(BigInteger, nullable=True)
     id_saida = Column(BigInteger, nullable=True)
