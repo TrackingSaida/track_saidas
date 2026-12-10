@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from cobertura_cep_service import list_prefixos_ativos, listar_cobertura_estruturada, replace_prefixos, replace_regioes
+from entrada_coleta_gate import exigir_coleta_persistido
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -34,6 +35,7 @@ class OperacaoPoliticas(BaseModel):
     coleta_habilitada: bool = True
     modo_operacao: str = "codigo"
     bloquear_saida_sem_coleta: bool = False
+    exigir_coleta_antes_da_entrada: bool = False
     entrada_habilitada: bool = False
     conferencia_saida_habilitada: bool = False
     confirmacao_saida_sessoes_habilitada: bool = False
@@ -82,6 +84,7 @@ class OperacaoPoliticasPatch(BaseModel):
     coleta_habilitada: Optional[bool] = None
     modo_operacao: Optional[str] = None
     bloquear_saida_sem_coleta: Optional[bool] = None
+    exigir_coleta_antes_da_entrada: Optional[bool] = None
     entrada_habilitada: Optional[bool] = None
     conferencia_saida_habilitada: Optional[bool] = None
     confirmacao_saida_sessoes_habilitada: Optional[bool] = None
@@ -169,6 +172,9 @@ def _owner_to_out(
             coleta_habilitada=not bool(owner.ignorar_coleta),
             modo_operacao=(owner.modo_operacao or "codigo").strip().lower() or "codigo",
             bloquear_saida_sem_coleta=bool(getattr(owner, "bloquear_saida_sem_coleta", False)),
+            exigir_coleta_antes_da_entrada=bool(
+                getattr(owner, "exigir_coleta_antes_da_entrada", False)
+            ),
             entrada_habilitada=bool(getattr(owner, "entrada_obrigatoria_habilitada", False)),
             conferencia_saida_habilitada=bool(getattr(owner, "conferencia_saida_habilitada", False)),
             confirmacao_saida_sessoes_habilitada=bool(
@@ -297,6 +303,24 @@ def patch_politicas(
                 raise HTTPException(422, "coleta_participantes_modo deve ser 'n' ou 'um'.")
             owner.coleta_participantes_modo = modo_part
             operacao_changed = True
+        if (
+            op.exigir_coleta_antes_da_entrada is not None
+            or op.coleta_habilitada is not None
+            or op.entrada_habilitada is not None
+        ):
+            atual = (
+                bool(op.exigir_coleta_antes_da_entrada)
+                if op.exigir_coleta_antes_da_entrada is not None
+                else bool(getattr(owner, "exigir_coleta_antes_da_entrada", False))
+            )
+            novo = exigir_coleta_persistido(
+                coleta_habilitada=not bool(owner.ignorar_coleta),
+                entrada_habilitada=bool(getattr(owner, "entrada_obrigatoria_habilitada", False)),
+                solicitado=atual,
+            )
+            if bool(getattr(owner, "exigir_coleta_antes_da_entrada", False)) != novo:
+                operacao_changed = True
+            owner.exigir_coleta_antes_da_entrada = novo
 
     if body.padroes_motoboy:
         p = body.padroes_motoboy
