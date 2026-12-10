@@ -28,6 +28,7 @@ from coleta_operacional_service import (
     encerrar_coletas_dias_anteriores,
     exige_confirmacao_ajudar,
     exigir_dia_programado,
+    exigir_coleta_ativa,
     exigir_modo,
     exigir_pode_marcar_sem_volume,
     liberar_participacao_vazia,
@@ -962,10 +963,15 @@ def lancar_manual(
     current_user: User = Depends(get_current_user),
 ):
     sub_base = _sub_base(db, current_user)
-    exigir_modo(db, sub_base, "coleta_manual")
-    _validar_data_edicao(current_user, body.data_operacao, body.origem_cliente)
+    # Sem volume marca ausência de pacotes e não é lançamento manual por quantidades:
+    # liberar em qualquer modo ativo (codigo / coleta_manual / ambos).
     if body.sem_volume:
+        modo_execucao = exigir_coleta_ativa(db, sub_base)
         _exigir_sem_volume_permitido(current_user)
+    else:
+        exigir_modo(db, sub_base, "coleta_manual")
+        modo_execucao = "coleta_manual"
+    _validar_data_edicao(current_user, body.data_operacao, body.origem_cliente)
     if body.client_request_id:
         existente_request = db.scalar(
             select(ColetaExecucaoParticipante).where(
@@ -992,7 +998,7 @@ def lancar_manual(
         sub_base=sub_base,
         base=base,
         data_operacao=body.data_operacao,
-        modo="coleta_manual",
+        modo=modo_execucao,
     )
     if body.sem_volume:
         exigir_pode_marcar_sem_volume(
@@ -1101,7 +1107,12 @@ def editar_participante(
     current_user: User = Depends(get_current_user),
 ):
     sub_base = _sub_base(db, current_user)
-    exigir_modo(db, sub_base, "coleta_manual")
+    # Mesma regra do POST /manual: sem volume não exige modo coleta_manual.
+    if body.sem_volume:
+        exigir_coleta_ativa(db, sub_base)
+        _exigir_sem_volume_permitido(current_user)
+    else:
+        exigir_modo(db, sub_base, "coleta_manual")
     participante = db.get(ColetaExecucaoParticipante, id_participante)
     if not participante or participante.sub_base != sub_base:
         raise HTTPException(404, "Lançamento não encontrado.")

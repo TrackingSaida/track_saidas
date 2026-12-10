@@ -14,6 +14,8 @@ ALLOWED_EVENT_NAMES = frozenset(
         "baixa_confirm_tap",
         "outbox_enqueued",
         "outbox_sync_stage",
+        "coleta_finalize_enqueued",
+        "coleta_sync_fail",
         "app_foreground",
         "device_snapshot",
     }
@@ -34,10 +36,11 @@ PROPS_WHITELIST = frozenset(
         "bytes_out",
         "skipped_resize",
         "timeout_ms",
+        "base_id",
     }
 )
 
-DEFAULT_ALLOWLIST = ("GG FLEX",)
+DEFAULT_ALLOWLIST = ("GG FLEX", "JCM EXPRESS", "Elaia")
 
 
 def telemetry_sub_base_allowlist() -> set[str]:

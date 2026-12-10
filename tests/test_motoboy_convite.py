@@ -13,10 +13,11 @@ import pytest
 from fastapi import HTTPException
 
 import motoboy_convite_routes as routes
-from auth import verify_password
 from models import Motoboy, MotoboyCadastroConvite, MotoboySubBase, User
 from motoboy_cadastro_service import criar_motoboy, resolver_permissoes_motoboy
+from name_normalizer import mensagem_celular_ja_cadastrado
 from validators_br import is_cnpj_valido, is_cpf_valido, normalizar_celular
+from sqlalchemy.exc import IntegrityError
 
 CPF_OK = "52998224725"
 CNPJ_OK = "11222333000181"
@@ -225,7 +226,9 @@ OWNER = SimpleNamespace(
     nome_fantasia="Express Entregas",
     username="express",
     ignorar_coleta=False,
+    entrada_obrigatoria_habilitada=False,
     default_pode_realizar_coleta=False,
+    default_pode_realizar_entrada=False,
     default_pode_ler_saida=True,
     default_pode_digitar_codigo_manual=False,
     default_pode_lancar_avulso=True,
@@ -244,6 +247,7 @@ def convite_valido(monkeypatch):
     monkeypatch.setattr(routes, "_owner_da_sub_base", lambda db, sb: OWNER if sb == "SB1" else None)
     monkeypatch.setattr(routes, "_usos", lambda db, cid: 0)
     monkeypatch.setattr(routes, "_username_em_uso", lambda db, u: u == "ocupado")
+    monkeypatch.setattr(routes, "get_password_hash", lambda senha: f"hash:{senha}")
     return convite
 
 
@@ -257,7 +261,7 @@ def test_cadastro_cria_motoboy_ativo_na_sub_base_do_convite(convite_valido):
     user = next(o for o in db.added if isinstance(o, User))
     assert user.sub_base == "SB1" and user.role == 4 and user.status is True
     assert user.must_change_password is False
-    assert user.password_hash != "moto2026!" and verify_password("moto2026!", user.password_hash)
+    assert user.password_hash == "hash:moto2026!"
     assert user.contato == "11987654321"
     moto = next(o for o in db.added if isinstance(o, Motoboy))
     assert moto.sub_base == "SB1" and moto.documento == CPF_OK and moto.ativo is True
@@ -278,11 +282,51 @@ def test_cadastro_username_em_uso_retorna_409_com_sugestoes(convite_valido):
     assert db.rolled_back and not db.committed
 
 
+def test_mensagem_celular_cita_usuario():
+    assert mensagem_celular_ja_cadastrado(username="joao.silva", nome="João", sobrenome="Silva") == (
+        "Este celular já está cadastrado no usuário joao.silva (João Silva)."
+    )
+    assert mensagem_celular_ja_cadastrado(username="so.user") == (
+        "Este celular já está cadastrado no usuário so.user."
+    )
+
+
 def test_cadastro_contato_duplicado_na_sub_base(convite_valido):
-    db = FakeDB(scalars=[0, 123])
+    existente = SimpleNamespace(username="ja.existe", nome="José", sobrenome="Santos")
+    db = FakeDB(scalars=[0, existente])
     with pytest.raises(HTTPException) as exc:
         routes.cadastrar_motoboy("tk", _payload(), REQ, db)
     assert exc.value.status_code == 409 and _field(exc.value) == "contato"
+    assert "ja.existe" in exc.value.detail["message"]
+    assert "José Santos" in exc.value.detail["message"]
+    assert db.rolled_back and not db.committed
+
+
+def test_cadastro_mesmo_contato_em_outra_base_nao_bloqueia(convite_valido):
+    # A checagem filtra por sub_base do convite; ausência na base atual libera o insert.
+    db = FakeDB(scalars=[0, None, None])
+    out = routes.cadastrar_motoboy("tk", _payload(), REQ, db)
+    assert out["username"] == "joao.silva"
+    assert db.committed
+
+
+def test_cadastro_integrity_contato_mapeia_campo_e_usuario(convite_valido):
+    existente = SimpleNamespace(username="moto.antigo", nome="Ana", sobrenome="Lima")
+    db = FakeDB(scalars=[0, None, None, existente])
+
+    def _boom():
+        orig = Exception('duplicate key value violates unique constraint "uq_users_sub_base_contato"')
+        err = IntegrityError("INSERT", {}, orig)
+        err.orig = orig
+        raise err
+
+    db.commit = _boom  # type: ignore[method-assign]
+    with pytest.raises(HTTPException) as exc:
+        routes.cadastrar_motoboy("tk", _payload(), REQ, db)
+    assert exc.value.status_code == 409
+    assert _field(exc.value) == "contato"
+    assert "moto.antigo" in exc.value.detail["message"]
+    assert db.rolled_back
 
 
 def test_cadastro_cpf_duplicado_na_sub_base(convite_valido):
@@ -348,6 +392,7 @@ def test_permissoes_seguem_defaults_do_owner():
     assert p == {
         "pode_ler_coleta": False,
         "pode_realizar_coleta": False,
+        "pode_realizar_entrada": False,
         "pode_ler_saida": True,
         "pode_digitar_codigo_manual": False,
         "pode_lancar_avulso": True,

@@ -1,5 +1,18 @@
 # Migrações
 
+## mobile_telemetry_user_id.sql
+
+**Obrigatória antes** do deploy que aceita telemetria de operador (admin/coletador) além de motoboy.
+Sem ela a API responde **500** ao gravar evento com `user_id` / `motoboy_id` nulo. Aditiva e idempotente.
+
+- `motoboy_id` passa a nullable.
+- Coluna `user_id` para staff/coletador.
+- CHECK `ck_mobile_telemetry_actor`: exige `motoboy_id` ou `user_id`.
+
+```bash
+psql "$DATABASE_URL" -f migrations/mobile_telemetry_user_id.sql
+```
+
 ## leitura_remocoes.sql
 
 **Obrigatória antes** do deploy da remoção unificada de leitura (entrada/saída). Sem ela a API

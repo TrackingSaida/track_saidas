@@ -33,8 +33,14 @@ REQUIRED_FRONTEND_ORIGINS = [
     "https://www.tracking-saidas.com.br",
     "https://track-saidas-html.onrender.com",
     "https://rotevo-web-homol.onrender.com",
+    "https://pesquisa.rotevo-app.com.br",
+    "https://rotevo-pesquisa.onrender.com",
     "http://localhost:3000",
     "http://127.0.0.1:3000",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+    "http://localhost:5501",
+    "http://127.0.0.1:5501",
 ]
 
 
@@ -245,6 +251,10 @@ from motoboy_convite_routes import (
     admin_router as motoboy_convite_admin_router,
     public_router as motoboy_convite_public_router,
 )
+from pesquisa_routes import (
+    admin_router as pesquisa_admin_router,
+    public_router as pesquisa_public_router,
+)
 
 app.include_router(cep_router, prefix=API_PREFIX)
 app.include_router(ml_int_router, prefix=API_PREFIX)
@@ -283,6 +293,8 @@ app.include_router(base_router, prefix=API_PREFIX)
 app.include_router(signup_router, prefix=API_PREFIX)
 app.include_router(motoboy_convite_public_router, prefix=API_PREFIX)
 app.include_router(motoboy_convite_admin_router, prefix=API_PREFIX)
+app.include_router(pesquisa_public_router, prefix=API_PREFIX)
+app.include_router(pesquisa_admin_router, prefix=API_PREFIX)
 app.include_router(shopee_router, prefix=API_PREFIX)
 app.include_router(logs_router, prefix=API_PREFIX)
 app.include_router(config_campos_obrigatorios_router, prefix=API_PREFIX)

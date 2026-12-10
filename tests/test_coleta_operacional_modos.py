@@ -4,7 +4,12 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import HTTPException
 
-from coleta_operacional_service import combinar_modo_execucao, exigir_modo, modo_coleta
+from coleta_operacional_service import (
+    combinar_modo_execucao,
+    exigir_coleta_ativa,
+    exigir_modo,
+    modo_coleta,
+)
 from base_fechamento_routes import _exigir_admin_financeiro
 from routes_ui import menu_for_role
 
@@ -35,6 +40,18 @@ def test_modo_manual_bloqueia_leitura():
     with pytest.raises(HTTPException) as exc:
         exigir_modo(_db_owner(modo="coleta_manual"), "SB", "codigo")
     assert exc.value.status_code == 403
+
+
+def test_modo_codigo_bloqueia_manual_mas_sem_volume_usa_coleta_ativa():
+    """Lançamento manual por quantidades continua bloqueado; sem volume só exige coleta ativa."""
+    with pytest.raises(HTTPException) as exc:
+        exigir_modo(_db_owner(modo="codigo"), "SB", "coleta_manual")
+    assert exc.value.status_code == 403
+    assert exigir_coleta_ativa(_db_owner(modo="codigo"), "SB") == "codigo"
+    assert exigir_coleta_ativa(_db_owner(modo="ambos"), "SB") == "ambos"
+    with pytest.raises(HTTPException) as desativado:
+        exigir_coleta_ativa(_db_owner(ignorar=True, modo="codigo"), "SB")
+    assert desativado.value.status_code == 403
 
 
 def test_execucao_combina_leitura_e_manual_sem_duplicar_base():

@@ -1,7 +1,7 @@
-"""POST /mobile/telemetry/events — funil de baixa (PRD-018).
+"""POST /mobile/telemetry/events — funil de baixa (PRD-018) + coleta operador.
 
 Piloto: só persiste para sub_bases na allowlist (default GG FLEX).
-Tenant (motoboy_id / sub_base / owner_id) vem só do token.
+Tenant (motoboy_id / user_id / sub_base / owner_id) vem só do token.
 """
 from __future__ import annotations
 
@@ -29,11 +29,42 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/mobile/telemetry", tags=["Mobile Telemetry"])
 
 
-def get_current_motoboy_telemetry(
+def _coerce_role(user: User) -> Optional[int]:
+    try:
+        if getattr(user, "role", None) is None or user.role == "":
+            return None
+        return int(user.role)
+    except (TypeError, ValueError):
+        return None
+
+
+def get_current_telemetry_actor(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> User:
-    return ensure_motoboy_session(db, user)
+    """
+    Motoboy (role 4) ou staff/coletador autenticado com sub_base.
+    Staff: roles 0–3 ou flag coletador.
+    """
+    role = _coerce_role(user)
+    if role == 4:
+        return ensure_motoboy_session(db, user)
+
+    is_staff = role in (0, 1, 2, 3)
+    is_coletador = bool(getattr(user, "coletador", False))
+    if not is_staff and not is_coletador:
+        raise HTTPException(
+            status_code=403,
+            detail="Telemetria restrita a motoboy, admin, operador ou coletador.",
+        )
+
+    sub_base = (getattr(user, "sub_base", None) or "").strip()
+    if not sub_base:
+        raise HTTPException(status_code=400, detail="sub_base não definida na sessão.")
+
+    if getattr(user, "id", None) is None:
+        raise HTTPException(status_code=403, detail="Token inválido.")
+    return user
 
 
 def _parse_event_at(raw: Optional[str]) -> Optional[datetime]:
@@ -101,16 +132,25 @@ def _is_valid_event(item: TelemetryEventIn) -> bool:
 def post_telemetry_events(
     payload: TelemetryBatchIn,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_motoboy_telemetry),
+    current_user: User = Depends(get_current_telemetry_actor),
 ):
     sub_base = (getattr(current_user, "sub_base", None) or "").strip()
     if not sub_base:
         raise HTTPException(status_code=400, detail="sub_base não definida na sessão.")
 
-    try:
-        motoboy_id = int(getattr(current_user, "motoboy_id"))
-    except (TypeError, ValueError):
-        raise HTTPException(status_code=403, detail="Token inválido para motoboy.")
+    role = _coerce_role(current_user)
+    motoboy_id: Optional[int] = None
+    user_id: Optional[int] = None
+    if role == 4:
+        try:
+            motoboy_id = int(getattr(current_user, "motoboy_id"))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=403, detail="Token inválido para motoboy.")
+    else:
+        try:
+            user_id = int(getattr(current_user, "id"))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=403, detail="Token inválido.")
 
     allowlist = telemetry_sub_base_allowlist()
     if sub_base not in allowlist:
@@ -135,6 +175,7 @@ def post_telemetry_events(
                 event_at=_parse_event_at(item.event_at),
                 event_name=(item.event_name or "").strip(),
                 motoboy_id=motoboy_id,
+                user_id=user_id,
                 sub_base=sub_base,
                 owner_id=owner_id,
                 id_saida=item.id_saida,
@@ -161,7 +202,11 @@ def post_telemetry_events(
         db.commit()
     except Exception:
         db.rollback()
-        logger.exception("mobile_telemetry_insert_failed motoboy_id=%s", motoboy_id)
+        logger.exception(
+            "mobile_telemetry_insert_failed motoboy_id=%s user_id=%s",
+            motoboy_id,
+            user_id,
+        )
         raise HTTPException(status_code=500, detail="Falha ao gravar telemetria.")
 
     return TelemetryBatchOut(accepted=len(rows), skipped=skipped)

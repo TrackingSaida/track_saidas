@@ -354,6 +354,20 @@ def conta_como_saiu_para_entrega(status: Optional[str]) -> bool:
     }
 
 
+# Canônicos usados pelo app (pendentes / iniciar rota). Legado "saiu" entra na leitura.
+STATUS_SAIU_PARA_ENTREGA = "SAIU_PARA_ENTREGA"
+STATUS_EM_ROTA = "EM_ROTA"
+STATUS_PENDENTE_MOBILE = (STATUS_SAIU_PARA_ENTREGA, "saiu", STATUS_EM_ROTA)
+STATUS_PODE_INICIAR_ROTA = (STATUS_SAIU_PARA_ENTREGA, "saiu")
+
+
+def status_persistido_com_motoboy(status_normalizado: str, *, motoboy_id: Optional[int]) -> str:
+    """Com motoboy atribuído, não persistir legado 'saiu' — app lista SAIU_PARA_ENTREGA/EM_ROTA."""
+    if motoboy_id is not None and status_normalizado == "saiu":
+        return STATUS_SAIU_PARA_ENTREGA
+    return status_normalizado
+
+
 def rotulo_situacao(status: Optional[str]) -> str:
     raw = (status or "").strip()
     if not raw:

@@ -87,6 +87,15 @@ from saidas_routes import (
     _status_esta_finalizado,
     _status_finalizado_detail,
 )
+
+from saida_operacional_pure import (
+    STATUS_PENDENTE_MOBILE as _STATUS_PENDENTE_MOBILE,
+    STATUS_PODE_INICIAR_ROTA as _STATUS_PODE_INICIAR_ROTA,
+)
+
+# Pendentes / iniciar rota: canônico + legado "saiu" (reatribuição/web ainda pode gravar).
+# Não inclui AGUARDANDO_CONFIRMACAO_SAIDA (fluxo de sessão separado).
+_STATUS_INICIAR_ROTA = _STATUS_PENDENTE_MOBILE
 from qr_payload_utils import (
     apply_qr_payload_if_needed,
     has_usable_qr_etiqueta,
@@ -538,9 +547,10 @@ class ExtratoFinanceiroOut(BaseModel):
 def _status_exibicao(status: Optional[str]) -> str:
     if not status:
         return "Pendente"
-    s = normalizar_status_saida(status).strip().upper()
-    if s in (STATUS_SAIU_PARA_ENTREGA, STATUS_EM_ROTA, "SAIU"):
+    s_norm = normalizar_status_saida(status)
+    if s_norm in _STATUS_PENDENTE_MOBILE or s_norm.strip().upper() == "SAIU":
         return "Pendente"
+    s = s_norm.strip().upper()
     if s == STATUS_ENTREGUE:
         return "Entregue"
     if s == STATUS_AUSENTE:
@@ -1173,7 +1183,7 @@ def listar_entregas(
     if hoje is not None:
         ts_ini, ts_fim_excl = janela_timestamp_periodo(hoje, hoje)
     if status == "pendente":
-        q = q.where(Saida.status.in_([STATUS_SAIU_PARA_ENTREGA, STATUS_EM_ROTA]))
+        q = q.where(Saida.status.in_(_STATUS_PENDENTE_MOBILE))
     elif status == "finalizadas":
         subtipo_norm = (subtipo or "entregue").strip().lower()
         if subtipo_norm == "cancelado":
@@ -1496,7 +1506,7 @@ def resumo_entregas(
             Saida.sub_base == sub_base,
             Saida.motoboy_id == motoboy_id,
             Saida.codigo.isnot(None),
-            Saida.status.in_([STATUS_SAIU_PARA_ENTREGA, STATUS_EM_ROTA]),
+            Saida.status.in_(_STATUS_PENDENTE_MOBILE),
         )
     ).all()
     marcos_map = carregar_marcos_operacionais_fechamento(
@@ -1538,7 +1548,7 @@ def resumo_entregas(
             .label("ausentes_hoje"),
             func.count().filter(Saida.status == STATUS_AUSENTE).label("ausentes"),
             func.count()
-            .filter(Saida.status == STATUS_SAIU_PARA_ENTREGA)
+            .filter(Saida.status.in_(_STATUS_PODE_INICIAR_ROTA))
             .label("tem_saiu"),
         ).where(
             Saida.sub_base == sub_base,
@@ -1571,7 +1581,6 @@ def resumo_entregas(
 # ============================================================
 # POST /mobile/iniciar-rota
 # ============================================================
-_STATUS_INICIAR_ROTA = (STATUS_SAIU_PARA_ENTREGA, "saiu", STATUS_EM_ROTA)
 
 
 @router.get("/saida-sessoes/pendentes")
@@ -2065,7 +2074,7 @@ def rotas_otimizar(
             Saida.id_saida.in_(delivery_ids),
             Saida.sub_base == sub_base,
             Saida.motoboy_id == motoboy_id,
-            Saida.status.in_([STATUS_SAIU_PARA_ENTREGA, STATUS_EM_ROTA]),
+            Saida.status.in_(_STATUS_PENDENTE_MOBILE),
         )
     ).all()
     found_ids = {int(s.id_saida) for s in rows}

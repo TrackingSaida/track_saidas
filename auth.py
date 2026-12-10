@@ -536,6 +536,7 @@ def _claims(user: User, owner: Owner, sub_base: Optional[str] = None) -> Dict[st
         "contato": user.contato,
         "role": user.role,
         "sub_base": resolved_sub_base,
+        "coletador": bool(getattr(user, "coletador", False)),
         "ignorar_coleta": bool(owner.ignorar_coleta),
         "owner_ativo": bool(owner.ativo),
         "modo_operacao": (owner.modo_operacao or "codigo") if hasattr(owner, "modo_operacao") else "codigo",
@@ -721,6 +722,7 @@ def _user_from_claims(payload: Dict[str, Any]) -> User:
     u.sub_base = payload.get("sub_base")
     # role pode vir como "4" no JWT — não perder motoboy_id no register de push
     u.motoboy_id = payload.get("motoboy_id") if role_int == 4 else None
+    u.coletador = bool(payload.get("coletador", False))
 
     # flags/policies vindas do token
     u.ignorar_coleta = payload.get("ignorar_coleta", False)
