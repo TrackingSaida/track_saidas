@@ -70,9 +70,9 @@ def test_sanitize_props_so_whitelist():
     assert sanitize_props({"secret": 1}) is None
 
 
-def test_allowlist_padrao_gg_flex(monkeypatch):
+def test_allowlist_padrao_gg_flex_jcm_elaia(monkeypatch):
     monkeypatch.delenv("MOBILE_TELEMETRY_SUB_BASES", raising=False)
-    assert telemetry_sub_base_allowlist() == {"GG FLEX"}
+    assert telemetry_sub_base_allowlist() == {"GG FLEX", "JCM EXPRESS", "Elaia"}
 
 
 def test_allowlist_env(monkeypatch):
