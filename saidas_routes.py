@@ -968,11 +968,15 @@ def ler_saida(
 
     owner_row = db.scalar(select(Owner).where(Owner.sub_base == sub_base))
     bloquear_saida_sem_coleta = False
+    exigir_coleta_antes_da_entrada = False
     fluxo_sessoes = False
     if owner_row is not None:
         ignorar_coleta = bool(owner_row.ignorar_coleta)
         entrada_obrigatoria = bool(getattr(owner_row, "entrada_obrigatoria_habilitada", False))
         bloquear_saida_sem_coleta = bool(getattr(owner_row, "bloquear_saida_sem_coleta", False))
+        exigir_coleta_antes_da_entrada = bool(
+            getattr(owner_row, "exigir_coleta_antes_da_entrada", False)
+        )
     coleta_habilitada = not ignorar_coleta
     entrada_habilitada = entrada_obrigatoria
 
@@ -1087,6 +1091,7 @@ def ler_saida(
                     saida_existe=False,
                     status_norm="ETIQUETADO",
                     permitir_registrar_nao_coletado=False,
+                    exigir_coleta_antes_da_entrada=exigir_coleta_antes_da_entrada,
                 )
                 if gate:
                     return JSONResponse(status_code=422, content=gate)
@@ -1137,6 +1142,7 @@ def ler_saida(
             entrada_habilitada=entrada_habilitada,
             saida_existe=False,
             permitir_registrar_nao_coletado=permitir_soft,
+            exigir_coleta_antes_da_entrada=exigir_coleta_antes_da_entrada,
         )
         if gate:
             return JSONResponse(status_code=422, content=gate)
@@ -1206,6 +1212,7 @@ def ler_saida(
             entrada_habilitada=entrada_habilitada,
             saida_existe=True,
             status_norm=status_norm,
+            exigir_coleta_antes_da_entrada=exigir_coleta_antes_da_entrada,
         )
         if gate:
             return JSONResponse(status_code=422, content=gate)
@@ -1266,6 +1273,7 @@ def ler_saida(
             entrada_habilitada=entrada_habilitada,
             saida_existe=True,
             status_norm=status_norm,
+            exigir_coleta_antes_da_entrada=exigir_coleta_antes_da_entrada,
         )
         if gate:
             return JSONResponse(status_code=422, content=gate)
@@ -1342,6 +1350,7 @@ def ler_saida(
             saida_existe=True,
             status_norm=status_norm,
             ja_em_rota_ou_saida=False,
+            exigir_coleta_antes_da_entrada=exigir_coleta_antes_da_entrada,
         )
         if gate:
             return JSONResponse(status_code=422, content=gate)

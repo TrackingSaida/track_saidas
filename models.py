@@ -103,6 +103,8 @@ class Owner(Base):
     confirmacao_saida_sessoes_habilitada = Column(Boolean, nullable=False, server_default=text("false"))
     # Com coleta ativa: true = impede saída sem coleta; false = avisa e permite registrar
     bloquear_saida_sem_coleta = Column(Boolean, nullable=False, server_default=text("false"))
+    # Com coleta e entrada ativas: entrada só de pacote coletado; saída não pula a entrada.
+    exigir_coleta_antes_da_entrada = Column(Boolean, nullable=False, server_default=text("false"))
     # Defaults Motoboy (Políticas gerais) — novos cadastros
     default_pode_realizar_coleta = Column(Boolean, nullable=False, server_default=text("false"))
     default_pode_realizar_entrada = Column(Boolean, nullable=False, server_default=text("false"))

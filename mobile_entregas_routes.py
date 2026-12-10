@@ -4421,8 +4421,9 @@ def scan_codigo(
     # Resolve flags do Owner 1x (JWT pode estar desatualizado).
     cache_key = "_politicas_saida_resolved"
     cached = getattr(user, cache_key, None)
-    if isinstance(cached, tuple) and len(cached) == 3:
-        ignorar_coleta, entrada_obrigatoria, fluxo_sessao = cached
+    exigir_coleta_antes_da_entrada = False
+    if isinstance(cached, tuple) and len(cached) == 4:
+        ignorar_coleta, entrada_obrigatoria, fluxo_sessao, exigir_coleta_antes_da_entrada = cached
     else:
         ignorar_coleta = bool(getattr(user, "ignorar_coleta", False))
         entrada_obrigatoria = bool(getattr(user, "entrada_obrigatoria_habilitada", False))
@@ -4436,8 +4437,20 @@ def scan_codigo(
             fluxo_sessao = bool(
                 getattr(owner_flag, "confirmacao_saida_sessoes_habilitada", False)
             )
+            exigir_coleta_antes_da_entrada = bool(
+                getattr(owner_flag, "exigir_coleta_antes_da_entrada", False)
+            )
         try:
-            setattr(user, cache_key, (ignorar_coleta, entrada_obrigatoria, fluxo_sessao))
+            setattr(
+                user,
+                cache_key,
+                (
+                    ignorar_coleta,
+                    entrada_obrigatoria,
+                    fluxo_sessao,
+                    exigir_coleta_antes_da_entrada,
+                ),
+            )
         except Exception:
             pass
     coleta_habilitada = not ignorar_coleta
@@ -4452,6 +4465,7 @@ def scan_codigo(
             coleta_habilitada=coleta_habilitada,
             entrada_habilitada=entrada_habilitada,
             saida_existe=False,
+            exigir_coleta_antes_da_entrada=exigir_coleta_antes_da_entrada,
         )
         if gate:
             return JSONResponse(status_code=422, content=gate)
@@ -4802,6 +4816,7 @@ def scan_codigo(
             saida_existe=True,
             status_norm=status_norm,
             ja_em_rota_ou_saida=False,
+            exigir_coleta_antes_da_entrada=exigir_coleta_antes_da_entrada,
         )
         if gate:
             return JSONResponse(status_code=422, content=gate)
