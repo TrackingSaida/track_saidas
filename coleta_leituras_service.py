@@ -941,6 +941,7 @@ def remover_leitura(
                 base_nome=audit.base,
                 data_operacao=audit.data_operacao,
             )
+            invalidate_listar_cache(sub_base)
             return {
                 "removido": True,
                 "id_saida": id_saida,
@@ -1021,6 +1022,8 @@ def remover_leitura(
     _recalcular_coleta_sem_commit(db, coleta)
 
     db.commit()
+    # Pedidos/Registros usa cache de listar; sem invalidate a linha "Coletado" fantasma permanece.
+    invalidate_listar_cache(sub_base)
 
     totais = (
         obter_totais_base_dia(db, sub_base=sub_base, base_id=base_id, data_operacao=data_op)
