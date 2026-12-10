@@ -40,7 +40,7 @@ PROPS_WHITELIST = frozenset(
     }
 )
 
-DEFAULT_ALLOWLIST = ("GG FLEX",)
+DEFAULT_ALLOWLIST = ("GG FLEX", "JCM EXPRESS", "Elaia")
 
 
 def telemetry_sub_base_allowlist() -> set[str]:
