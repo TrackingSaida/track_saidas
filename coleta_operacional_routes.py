@@ -30,6 +30,7 @@ from coleta_operacional_service import (
     exigir_dia_programado,
     exigir_coleta_ativa,
     exigir_modo,
+    exigir_pode_marcar_sem_volume,
     liberar_participacao_vazia,
     liberar_participacoes_vazias_do_usuario,
     modo_coleta,
@@ -999,6 +1000,14 @@ def lancar_manual(
         data_operacao=body.data_operacao,
         modo=modo_execucao,
     )
+    if body.sem_volume:
+        exigir_pode_marcar_sem_volume(
+            db,
+            execucao=execucao,
+            base_nome=base.base,
+            sub_base=sub_base,
+            data_operacao=body.data_operacao,
+        )
     existente = db.scalar(
         select(ColetaExecucaoParticipante).where(
             ColetaExecucaoParticipante.execucao_id == execucao.id_execucao,
@@ -1122,6 +1131,16 @@ def editar_participante(
         motoboy_id=participante.motoboy_id,
     )
     g_mapa, g_s, g_m, g_a = _resolver_g_manual(db, sub_base, body)
+    if body.sem_volume:
+        _exigir_sem_volume_permitido(current_user)
+        # Avalia volume atual (antes de zerar este participante) e leituras do dia.
+        exigir_pode_marcar_sem_volume(
+            db,
+            execucao=execucao,
+            base_nome=execucao.base_ref.base,
+            sub_base=sub_base,
+            data_operacao=execucao.data_operacao,
+        )
     for campo in ("shopee", "mercado_livre", "avulso"):
         setattr(participante, campo, getattr(body, campo))
     participante.pacotes_g = g_s + g_m + g_a

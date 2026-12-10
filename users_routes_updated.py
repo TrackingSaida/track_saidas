@@ -156,6 +156,7 @@ class UserOut(BaseModel):
 class UserFull(UserOut):
     ignorar_coleta: Optional[bool] = None  # para desabilitar checkbox no frontend
     bloquear_saida_sem_coleta: Optional[bool] = None
+    exigir_coleta_antes_da_entrada: Optional[bool] = None
     entrada_obrigatoria_habilitada: Optional[bool] = None  # Controle de entrada do owner
 
 
@@ -731,6 +732,9 @@ def read_current_user(
         if owner:
             full.ignorar_coleta = bool(owner.ignorar_coleta)
             full.bloquear_saida_sem_coleta = bool(getattr(owner, "bloquear_saida_sem_coleta", False))
+            full.exigir_coleta_antes_da_entrada = bool(
+                getattr(owner, "exigir_coleta_antes_da_entrada", False)
+            )
             full.entrada_obrigatoria_habilitada = bool(
                 getattr(owner, "entrada_obrigatoria_habilitada", False)
             )
@@ -1404,6 +1408,9 @@ def update_current_user(
         if owner:
             full.ignorar_coleta = bool(owner.ignorar_coleta)
             full.bloquear_saida_sem_coleta = bool(getattr(owner, "bloquear_saida_sem_coleta", False))
+            full.exigir_coleta_antes_da_entrada = bool(
+                getattr(owner, "exigir_coleta_antes_da_entrada", False)
+            )
             full.entrada_obrigatoria_habilitada = bool(
                 getattr(owner, "entrada_obrigatoria_habilitada", False)
             )

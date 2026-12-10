@@ -15,8 +15,13 @@ from auth import get_current_user
 from codigo_normalizer import canonicalize_servico, is_qr_like_scan_payload, normalize_codigo
 from db import get_db
 from entrada_access import owner_entrada_habilitada, require_entrada_access
+from entrada_coleta_gate import (
+    MSG_AVULSO,
+    controle_coleta_antes_da_entrada,
+    rejeitar_entrada_sem_coleta,
+)
 from leitura_manual_auth import ensure_lancar_avulso_allowed, ensure_manual_code_entry_allowed
-from models import Motoboy, Owner, Saida, SaidaDetail, SaidaHistorico, User
+from models import Coleta, Motoboy, Owner, Saida, SaidaDetail, SaidaHistorico, User
 from qr_payload_utils import (
     apply_qr_payload_if_needed,
     needs_qr_update,
@@ -70,6 +75,21 @@ class EntradaResumoDiaOut(BaseModel):
     sum_avulso: int
 
 
+class EntradaAguardandoItem(BaseModel):
+    id_saida: int
+    codigo: str
+    servico: Optional[str] = None
+    coletado_em: Optional[datetime] = None
+
+
+class EntradaAguardandoOut(BaseModel):
+    controle_ativo: bool
+    total: int
+    limit: int
+    offset: int
+    itens: List[EntradaAguardandoItem] = Field(default_factory=list)
+
+
 _owner_entrada_habilitada = owner_entrada_habilitada
 _require_entrada_access = require_entrada_access
 # Compatível com imports/testes legados.
@@ -90,6 +110,17 @@ def _bounds_dia_operacional(data_ref: date) -> tuple[datetime, datetime]:
     end = start + timedelta(days=1)
     # Historico tipicamente naive; compara em horário de Brasília (naive).
     return start.replace(tzinfo=None), end.replace(tzinfo=None)
+
+
+def _controle_entrada(db: Session, sub_base: str) -> bool:
+    owner = db.scalar(select(Owner).where(Owner.sub_base == sub_base))
+    return controle_coleta_antes_da_entrada(owner)
+
+
+def _resposta_gate_entrada(rejeicao: Optional[dict]) -> Optional[JSONResponse]:
+    if not rejeicao:
+        return None
+    return JSONResponse(status_code=422, content=rejeicao)
 
 
 def _entrada_ok_payload(row: Saida, *, ja_existia: bool, promovido_coleta: bool = False, qr_result: Optional[dict] = None) -> dict:
@@ -151,6 +182,65 @@ def resumo_entradas_dia(
     )
 
 
+@router.get("/aguardando", response_model=EntradaAguardandoOut)
+def listar_coletados_aguardando_entrada(
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Pacotes bipados na coleta que ainda não tiveram entrada nesta sub_base."""
+    sub_base = _require_entrada_access(db, current_user)
+    controle = _controle_entrada(db, sub_base)
+    if not controle:
+        return EntradaAguardandoOut(
+            controle_ativo=False,
+            total=0,
+            limit=limit,
+            offset=offset,
+            itens=[],
+        )
+
+    cond_coletado = func.lower(Saida.status) == "coletado"
+    base_filtro = (
+        Saida.sub_base == sub_base,
+        Saida.codigo.isnot(None),
+        cond_coletado,
+    )
+    total = int(
+        db.scalar(select(func.count()).select_from(Saida).where(*base_filtro)) or 0
+    )
+    quando = func.coalesce(Coleta.timestamp, Saida.timestamp)
+    rows = db.execute(
+        select(Saida.id_saida, Saida.codigo, Saida.servico, quando)
+        .outerjoin(
+            Coleta,
+            (Coleta.id_coleta == Saida.id_coleta) & (Coleta.sub_base == sub_base),
+        )
+        .where(*base_filtro)
+        .order_by(quando.asc(), Saida.id_saida.asc())
+        .offset(offset)
+        .limit(limit)
+    ).all()
+    itens = [
+        EntradaAguardandoItem(
+            id_saida=int(id_saida),
+            codigo=str(codigo),
+            servico=servico,
+            coletado_em=coletado_em,
+        )
+        for id_saida, codigo, servico, coletado_em in rows
+        if codigo
+    ]
+    return EntradaAguardandoOut(
+        controle_ativo=True,
+        total=total,
+        limit=limit,
+        offset=offset,
+        itens=itens,
+    )
+
+
 @router.post("/ler")
 def ler_entrada(
     payload: EntradaLerIn,
@@ -184,8 +274,14 @@ def ler_entrada(
     existente = db.scalar(
         select(Saida).where(Saida.sub_base == sub_base, Saida.codigo == codigo)
     )
+    controle = _controle_entrada(db, sub_base)
 
     if existente is None:
+        bloqueio = _resposta_gate_entrada(
+            rejeitar_entrada_sem_coleta(controle_ativo=controle, existe=False)
+        )
+        if bloqueio is not None:
+            return bloqueio
         try:
             from envio_proprio_service import admitir_envio_proprio_no_tenant, is_codigo_rte
 
@@ -231,6 +327,15 @@ def ler_entrada(
             raise HTTPException(500, f"Erro ao registrar entrada: {e}")
 
     status_norm = normalizar_status_saida(existente.status)
+    bloqueio = _resposta_gate_entrada(
+        rejeitar_entrada_sem_coleta(
+            controle_ativo=controle,
+            existe=True,
+            status_norm=status_norm,
+        )
+    )
+    if bloqueio is not None:
+        return bloqueio
 
     if status_norm == "ETIQUETADO":
         status_anterior = existente.status
@@ -317,6 +422,11 @@ def lancar_avulso_entrada(
 ):
     """Cria pacotes avulso já em NA_BASE (sem seller, sem motoboy, sem cobrança)."""
     sub_base = _require_entrada_access(db, current_user)
+    if _controle_entrada(db, sub_base):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "NAO_COLETADO", "message": MSG_AVULSO},
+        )
     ensure_lancar_avulso_allowed(db, current_user, contexto="entrada")
 
     quantidade = int(payload.quantidade or 0)
