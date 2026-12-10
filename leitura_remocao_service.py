@@ -653,6 +653,8 @@ def remover_leitura_por_id(
         )
         out["fluxo"] = FLUXO_COLETA
         out["efeito"] = "remover_coleta"
+        # Defesa: coleta_leituras_service já invalida; garante Pedidos sem fantasma.
+        invalidate_listar_cache(sub_base)
         return out
 
     dono_id, dono_username = _dono_da_leitura(db, saida=saida, fluxo=fluxo)
