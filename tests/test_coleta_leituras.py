@@ -192,7 +192,7 @@ def test_resumo_base_dia_sem_execucao(monkeypatch):
     assert out["base_id"] == 3
 
 
-def test_remover_leitura_idempotente_via_auditoria():
+def test_remover_leitura_idempotente_via_auditoria(monkeypatch):
     db = MagicMock()
     audit = SimpleNamespace(
         base_id=3,
@@ -219,6 +219,12 @@ def test_remover_leitura_idempotente_via_auditoria():
     )
     db.scalar.side_effect = [audit, None, execucao]
 
+    invalidated = []
+    monkeypatch.setattr(
+        "coleta_leituras_service.invalidate_listar_cache",
+        lambda sub: invalidated.append(sub),
+    )
+
     out = remover_leitura(
         db, sub_base="SB", current_user=_user(role=1), id_saida=10
     )
@@ -226,6 +232,7 @@ def test_remover_leitura_idempotente_via_auditoria():
     assert out["idempotente"] is True
     assert out["codigo"] == "BR123"
     assert out["totais"]["total"] == 1
+    assert invalidated == ["SB"]
 
 
 def test_remover_leitura_404_sem_auditoria():
