@@ -1766,18 +1766,43 @@ class NotifPrefs(Base):
 class PushDigest(Base):
     __tablename__ = "push_digest"
     __table_args__ = (
-        UniqueConstraint("motoboy_id", "sub_base", "tipo", name="uq_push_digest_motoboy_sub_tipo"),
+        UniqueConstraint(
+            "motoboy_id",
+            "sub_base",
+            "tipo",
+            "peer_key",
+            name="uq_push_digest_motoboy_sub_tipo_peer",
+        ),
     )
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     motoboy_id = Column(BigInteger, ForeignKey("motoboys.id_motoboy", ondelete="CASCADE"), nullable=False)
     sub_base = Column(Text, nullable=False)
     tipo = Column(Text, nullable=False)
+    peer_key = Column(Text, nullable=False, server_default=text("''"))
+    peer_label = Column(Text, nullable=True)
     count = Column(Integer, nullable=False, server_default=text("0"))
     last_codigo = Column(Text, nullable=True)
     flush_after = Column(DateTime(timezone=False), nullable=False)
     criado_em = Column(DateTime(timezone=False), server_default=func.now(), nullable=False)
     atualizado_em = Column(DateTime(timezone=False), server_default=func.now(), nullable=False)
+
+
+class MotoboyRotaCargaEvento(Base):
+    __tablename__ = "motoboy_rota_carga_eventos"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    motoboy_id = Column(BigInteger, ForeignKey("motoboys.id_motoboy", ondelete="CASCADE"), nullable=False)
+    sub_base = Column(Text, nullable=False)
+    id_saida = Column(BigInteger, nullable=True)
+    codigo = Column(Text, nullable=True)
+    tipo = Column(Text, nullable=False)
+    sentido = Column(Text, nullable=False)
+    peer_nome = Column(Text, nullable=True)
+    peer_motoboy_id = Column(BigInteger, ForeignKey("motoboys.id_motoboy", ondelete="SET NULL"), nullable=True)
+    ator_user_id = Column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    ator_nome = Column(Text, nullable=True)
+    criado_em = Column(DateTime(timezone=False), server_default=func.now(), nullable=False)
 
 
 class PushEnvioLog(Base):

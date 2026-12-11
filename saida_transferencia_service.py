@@ -1,4 +1,7 @@
-"""PRD-013 — transferência pendente de aceite quando o pacote está em rota ativa."""
+"""PRD-013 — transferência pendente de aceite quando o pacote já está em entrega.
+
+Gate: rota ativa no mapa, ou confirmação real ligada após "começar a entregar".
+"""
 from __future__ import annotations
 
 import json
@@ -19,7 +22,7 @@ CODE_AGUARDANDO = "TRANSFERENCIA_AGUARDANDO_ACEITE"
 CODE_JA_RESOLVIDA = "TRANSFERENCIA_JA_RESOLVIDA"
 CODE_OBSOLETA = "TRANSFERENCIA_OBSOLETA"
 MSG_AGUARDANDO = (
-    "Este pedido está na rota iniciada do entregador atual. "
+    "Este pedido já está em entrega com o entregador atual. "
     "A transferência aguarda o aceite dele."
 )
 
@@ -77,7 +80,7 @@ def _raise_aguardando(
     origem = (motoboy_origem_nome or "").strip()
     if origem:
         message = (
-            f"Este pedido está com {origem} em rota iniciada. "
+            f"Este pedido já está em entrega com {origem}. "
             "A transferência aguarda o aceite dele."
         )
     else:
@@ -265,12 +268,13 @@ def solicitar_reatribuicao(
     solicitante_motoboy_id: Optional[int] = None,
     raise_conflict: bool = True,
 ) -> SaidaTransferenciaPendente:
-    """Cria/atualiza pendência quando o pacote está na rota ativa do titular.
+    """Cria/atualiza pendência quando a transferência exige aceite do titular.
 
-    Não altera posse. Se raise_conflict, dispara HTTP 409 após persistir a pendência
-    (o caller deve fazer commit antes ou deixar o raise abortar a request — usamos
-    flush + raise; commit fica a cargo do caller via exception handler ou commit prévio).
+    Gate: pacote em rota ativa no mapa, OU confirmação real ligada com
+    status já em entrega (após "começar a entregar"). rota_id pode ser null.
     """
+    from rota_carga_aviso_service import exige_aceite_transferencia
+
     origem_id = getattr(saida, "motoboy_id", None)
     if origem_id is None:
         raise HTTPException(status_code=422, detail="Pedido sem entregador atual.")
@@ -281,10 +285,12 @@ def solicitar_reatribuicao(
         id_saida=int(saida.id_saida),
         sub_base=sub_base,
     )
-    if rota is None:
+    if rota is None and not exige_aceite_transferencia(
+        db, saida=saida, sub_base=sub_base
+    ):
         raise HTTPException(
             status_code=422,
-            detail="Pedido não está em rota iniciada; use a reatribuição imediata.",
+            detail="Pedido não está em entrega iniciada; use a reatribuição imediata.",
         )
 
     if motoboy_destino_id is not None and int(motoboy_destino_id) == int(origem_id):
@@ -292,6 +298,8 @@ def solicitar_reatribuicao(
 
     existing = pendencia_ativa_da_saida(db, int(saida.id_saida))
     now = _now()
+    rota_id = int(rota.id) if rota is not None else None
+    route_rev = int(getattr(rota, "route_revision", 0) or 0) if rota is not None else None
     if existing:
         existing.motoboy_destino_id = (
             int(motoboy_destino_id) if motoboy_destino_id is not None else None
@@ -303,8 +311,8 @@ def solicitar_reatribuicao(
         existing.solicitante_motoboy_id = (
             int(solicitante_motoboy_id) if solicitante_motoboy_id is not None else None
         )
-        existing.rota_id = int(rota.id)
-        existing.route_revision_ref = int(getattr(rota, "route_revision", 0) or 0)
+        existing.rota_id = rota_id
+        existing.route_revision_ref = route_rev
         existing.criada_em = now
         row = existing
     else:
@@ -320,8 +328,8 @@ def solicitar_reatribuicao(
             solicitante_motoboy_id=(
                 int(solicitante_motoboy_id) if solicitante_motoboy_id is not None else None
             ),
-            rota_id=int(rota.id),
-            route_revision_ref=int(getattr(rota, "route_revision", 0) or 0),
+            rota_id=rota_id,
+            route_revision_ref=route_rev,
             status=STATUS_PENDENTE,
             criada_em=now,
         )
@@ -340,7 +348,7 @@ def solicitar_reatribuicao(
             user_id=solicitante_user_id,
             payload=json.dumps(
                 {
-                    "rota_id": int(rota.id),
+                    "rota_id": rota_id,
                     "repasse_base_id": int(repasse_base_id)
                     if repasse_base_id is not None
                     else None,
@@ -385,17 +393,13 @@ def tentar_gate_reatribuicao(
     solicitante_user_id: Optional[int] = None,
     solicitante_motoboy_id: Optional[int] = None,
 ) -> bool:
-    """Se o pacote está em rota ativa, solicita pendência e levanta 409. Retorna False se sem gate."""
+    """Se exige aceite (rota ativa ou pós-começar a entregar), pendência + 409."""
+    from rota_carga_aviso_service import exige_aceite_transferencia
+
     origem_id = getattr(saida, "motoboy_id", None)
     if origem_id is None:
         return False
-    rota = pacote_em_rota_ativa(
-        db,
-        motoboy_id=int(origem_id),
-        id_saida=int(saida.id_saida),
-        sub_base=sub_base,
-    )
-    if rota is None:
+    if not exige_aceite_transferencia(db, saida=saida, sub_base=sub_base):
         return False
     solicitar_reatribuicao(
         db,
@@ -516,16 +520,46 @@ def aplicar_reatribuicao_apos_aceite(
         )
     )
 
-    if motoboy_novo is not None:
+    destino_foi_solicitante = (
+        motoboy_novo is not None
+        and transferencia.solicitante_motoboy_id is not None
+        and int(motoboy_novo) == int(transferencia.solicitante_motoboy_id)
+    )
+    try:
+        from rota_carga_aviso_service import avisar_mudanca_carga_rota
+
+        # Origem aceitou: não notificar a si na saída. Se o destino pediu a
+        # transferência, ele já recebe o push de resolução — evita duplicar.
+        if not destino_foi_solicitante:
+            avisar_mudanca_carga_rota(
+                db,
+                sub_base=sub_base,
+                id_saida=int(saida.id_saida),
+                codigo=(getattr(saida, "codigo", None) or "").strip()
+                or str(saida.id_saida),
+                motoboy_anterior_id=origem_id,
+                motoboy_novo_id=motoboy_novo,
+                ator_user_id=resolvida_por_user_id,
+                ator_motoboy_id=origem_id,
+                status_anterior=status_anterior,
+            )
+    except Exception:
+        logger.exception("aviso_carga_rota_apos_aceite_failed id_saida=%s", saida.id_saida)
+
+    if motoboy_novo is not None and not destino_foi_solicitante:
         try:
+            from rota_carga_aviso_service import motoboy_em_entrega
             from push_notification_service import enqueue_pacotes_atribuidos
 
-            enqueue_pacotes_atribuidos(
-                db,
-                motoboy_id=motoboy_novo,
-                sub_base=sub_base,
-                codigo=getattr(saida, "codigo", None) or str(saida.id_saida),
-            )
+            # Evita push duplicado: se já em entrega, o digest de entrada cobre.
+            if not motoboy_em_entrega(db, motoboy_id=motoboy_novo, sub_base=sub_base):
+                enqueue_pacotes_atribuidos(
+                    db,
+                    motoboy_id=motoboy_novo,
+                    sub_base=sub_base,
+                    codigo=(getattr(saida, "codigo", None) or "").strip()
+                    or str(saida.id_saida),
+                )
         except Exception:
             logger.exception("enqueue_pacotes_apos_aceite_failed id_saida=%s", saida.id_saida)
 
