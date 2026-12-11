@@ -212,6 +212,53 @@ def test_soma_operacional_agrupa_sessoes_sem_duplicar_pacote():
     assert {s.codigo for s in saidas} == {"A1", "A2", "B1", "C1"}
 
 
+def test_quantidade_operacional_ignora_entregues_do_lote():
+    """Lote misto: 64 entregues + 62 na rua → quantidade operacional = 62."""
+    from saida_sessao_service import visoes_conferencia_sessao
+
+    db = _sqlite()
+    _base(db)
+    entregues = [
+        _saida(db, f"E{i}", "Shopee", status="ENTREGUE") for i in range(2)
+    ]
+    na_rua = [
+        _saida(db, "P1", "Shopee", status="SAIU_PARA_ENTREGA"),
+        _saida(db, "P2", "Mercado Livre", status="SAIU_PARA_ENTREGA"),
+        _saida(db, "P3", "Shopee", status="EM_ROTA"),
+    ]
+    ausente = _saida(db, "A1", "Avulso", status="AUSENTE")
+    sessao, _ = _sessao_com_itens(db, saidas=entregues + na_rua + [ausente])
+
+    visoes = visoes_conferencia_sessao(db, sessao)
+    assert visoes["snapshot_total"] == 6
+    assert visoes["operacional_total"] == 4
+    assert visoes["operacional_shopee"] == 2
+    assert visoes["operacional_ml"] == 1
+    assert visoes["operacional_avulso"] == 1
+
+    chave = (10, date(2026, 11, 24))
+    totais = somar_operacional_sessoes_por_motoboy_dia(
+        db, sub_base="base-a", grupos={chave: [int(sessao.id)]}
+    )
+    assert totais[chave] == (2, 1, 1)
+
+    conferir_saida(
+        db,
+        sub_base="base-a",
+        motoboy_id=10,
+        data_ref=date(2026, 11, 24),
+        user_id=1,
+    )
+    db.flush()
+    eventos = list(db.scalars(select(SaidaHistorico.evento)).all())
+    assert eventos.count("saida_conferida") == 4
+    conf = db.scalar(
+        select(ConferenciaSaida).where(ConferenciaSaida.sessao_id == sessao.id)
+    )
+    assert conf is not None
+    assert conf.qtd_no_momento == 4
+
+
 def test_conferir_dia_fecha_todas_as_sessoes_abertas():
     db = _sqlite()
     _base(db)

@@ -254,6 +254,14 @@ def test_finalizar_congela_totais_cria_conferencia_e_nao_declara_saida():
     assert set(visoes["snapshot_ids"]) == {int(a.id_saida), int(b.id_saida)}
     assert visoes["operacional_ids"] == [int(a.id_saida)]
     assert visoes["operacional_total"] == 1
+
+    a.status = "ENTREGUE"
+    db.flush()
+    visoes_apos_entrega = visoes_conferencia_sessao(db, final)
+    assert visoes_apos_entrega["snapshot_total"] == 2
+    assert visoes_apos_entrega["operacional_total"] == 0
+    assert visoes_apos_entrega["operacional_ids"] == []
+
     db.refresh(conferencia)
     assert conferencia.status == "pendente"
 

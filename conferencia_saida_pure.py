@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from typing import Iterable, List, Optional, TypeVar
 
-# Pacotes que deixaram de ser saída válida do motoboy. Entregue continua
-# contando: conferência mede o que saiu no dia, não o que ainda está pendente.
+# Pacotes que deixaram de ser saída válida do motoboy.
+# Usado no acompanhamento (modo saídas) e em leituras do dia: entregue conta.
 STATUS_EXCLUIDOS_CONFERENCIA = {
     "cancelado",
     "cancelada",
@@ -14,18 +14,39 @@ STATUS_EXCLUIDOS_CONFERENCIA = {
     "encerrado_pelo_sistema",
 }
 
+# Quantidade operacional da tela de conferência: o que ainda está com o motoboy.
+# Entregue sai da conta; cancelado/encerrado já estavam fora.
+STATUS_EXCLUIDOS_QUANTIDADE_OPERACIONAL = STATUS_EXCLUIDOS_CONFERENCIA | {
+    "entregue",
+}
+
 T = TypeVar("T")
 
 
+def _status_key(status: Optional[str]) -> str:
+    return (status or "").strip().lower().replace(" ", "_")
+
+
 def status_conta_na_conferencia(status: Optional[str]) -> bool:
-    """True se o pacote deve entrar nos totais de conferência/leitura do dia."""
-    key = (status or "").strip().lower().replace(" ", "_")
-    return key not in STATUS_EXCLUIDOS_CONFERENCIA
+    """True se o pacote entra nos totais de leitura/acompanhamento do dia."""
+    return _status_key(status) not in STATUS_EXCLUIDOS_CONFERENCIA
+
+
+def status_conta_na_quantidade_operacional(status: Optional[str]) -> bool:
+    """True se o pacote entra na quantidade operacional da conferência."""
+    return _status_key(status) not in STATUS_EXCLUIDOS_QUANTIDADE_OPERACIONAL
 
 
 def filtrar_status_conferencia(rows: Iterable[T]) -> List[T]:
     return [s for s in rows if status_conta_na_conferencia(getattr(s, "status", None))]
 
+
+def filtrar_status_quantidade_operacional(rows: Iterable[T]) -> List[T]:
+    return [
+        s
+        for s in rows
+        if status_conta_na_quantidade_operacional(getattr(s, "status", None))
+    ]
 
 STATUS_CONFERIDA = "conferida"
 STATUS_RECONFERIR = "reconferir"
