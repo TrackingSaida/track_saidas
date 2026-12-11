@@ -328,9 +328,83 @@ def carregar_sessao_no_escopo(db: Session, *, sessao_id: int, sub_base: str) -> 
     return sessao
 
 
+def totais_operacionais_motoboy_dia(
+    db: Session,
+    *,
+    sub_base: str,
+    motoboy_id: int,
+    data_ref: Optional[date] = None,
+) -> dict:
+    """Totais vivos do motoboy no dia: sessões aberta+finalizada, ou legado sem sessão."""
+    dia = data_ref or date.today()
+    fora = {s.upper() for s in STATUS_FORA_DA_VISAO_OPERACIONAL}
+    shopee = ml = avulso = 0
+    vistos: set[int] = set()
+
+    if fluxo_confirmacao_ativo(db, sub_base):
+        sessao_ids = [
+            int(x)
+            for x in db.scalars(
+                select(SaidaSessao.id).where(
+                    SaidaSessao.sub_base == sub_base,
+                    SaidaSessao.motoboy_id == int(motoboy_id),
+                    SaidaSessao.data_ref == dia,
+                    SaidaSessao.estado.in_((ESTADO_ABERTA, ESTADO_FINALIZADA)),
+                )
+            ).all()
+        ]
+        if sessao_ids:
+            rows = db.execute(
+                select(SaidaSessaoItem.id_saida, Saida.servico, Saida.status)
+                .join(Saida, Saida.id_saida == SaidaSessaoItem.id_saida)
+                .join(SaidaSessao, SaidaSessao.id == SaidaSessaoItem.sessao_id)
+                .where(
+                    SaidaSessaoItem.sessao_id.in_(sessao_ids),
+                    SaidaSessaoItem.ativo_operacional.is_(True),
+                    Saida.sub_base == sub_base,
+                    Saida.motoboy_id == int(motoboy_id),
+                )
+            ).all()
+            for id_saida, servico, status in rows:
+                sid = int(id_saida)
+                if sid in vistos:
+                    continue
+                if (status or "").strip().upper() in fora:
+                    continue
+                vistos.add(sid)
+                bucket = _bucket(servico)
+                if bucket == "shopee":
+                    shopee += 1
+                elif bucket == "ml":
+                    ml += 1
+                else:
+                    avulso += 1
+    else:
+        # Lazy: evita import circular com conferencia_saida_service.
+        from conferencia_saida_service import (
+            listar_saidas_motoboy_dia,
+            somar_servicos_saidas,
+        )
+
+        saidas = listar_saidas_motoboy_dia(
+            db, sub_base=sub_base, motoboy_id=int(motoboy_id), data_ref=dia
+        )
+        shopee, ml, avulso = somar_servicos_saidas(saidas)
+
+    return {
+        "total_dia": shopee + ml + avulso,
+        "shopee_dia": shopee,
+        "ml_dia": ml,
+        "avulso_dia": avulso,
+    }
+
+
 def recuperar_sessao_aberta_staff(db: Session, *, sub_base: str, motoboy_id: int) -> dict:
     """Sessão aberta do motoboy no owner/sub_base do operador. Não vaza outro tenant."""
     _motoboy_no_escopo(db, sub_base=sub_base, motoboy_id=motoboy_id)
+    totais_dia = totais_operacionais_motoboy_dia(
+        db, sub_base=sub_base, motoboy_id=int(motoboy_id)
+    )
     ativo = fluxo_confirmacao_ativo(db, sub_base)
     if not ativo:
         return {
@@ -340,6 +414,7 @@ def recuperar_sessao_aberta_staff(db: Session, *, sub_base: str, motoboy_id: int
             "sessao_total": 0,
             "versao": None,
             "saida_ids": [],
+            **totais_dia,
         }
     sessao = obter_sessao_aberta(db, sub_base=sub_base, motoboy_id=int(motoboy_id))
     if not sessao_no_escopo(db, sessao, sub_base=sub_base):
@@ -350,6 +425,7 @@ def recuperar_sessao_aberta_staff(db: Session, *, sub_base: str, motoboy_id: int
             "sessao_total": 0,
             "versao": None,
             "saida_ids": [],
+            **totais_dia,
         }
     saida_ids = [
         int(x)
@@ -367,6 +443,7 @@ def recuperar_sessao_aberta_staff(db: Session, *, sub_base: str, motoboy_id: int
         "sessao_total": len(saida_ids),
         "versao": int(sessao.versao or 0),
         "saida_ids": saida_ids,
+        **totais_dia,
     }
 
 

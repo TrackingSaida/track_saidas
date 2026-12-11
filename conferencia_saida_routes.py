@@ -135,6 +135,11 @@ class SessaoAbertaOut(BaseModel):
     sessao_total: int = 0
     versao: Optional[int] = None
     saida_ids: List[int] = Field(default_factory=list)
+    # Totais operacionais do motoboy no dia (sessões aberta + finalizadas, ou legado).
+    total_dia: int = 0
+    shopee_dia: int = 0
+    ml_dia: int = 0
+    avulso_dia: int = 0
 
 
 def _require_staff(user: User) -> None:
