@@ -10,6 +10,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from conferencia_saida_pure import status_conta_na_quantidade_operacional
 from models import (
     ConferenciaSaida,
     Motoboy,
@@ -760,13 +761,14 @@ def _item_no_snapshot(item: SaidaSessaoItem, sessao: SaidaSessao) -> bool:
 def _saida_na_visao_operacional(
     item: SaidaSessaoItem, saida: Optional[Saida], sessao: SaidaSessao
 ) -> bool:
+    """Quantidade operacional da conferência: ainda com o motoboy e não entregue."""
     if not item.ativo_operacional or saida is None:
         return False
     if (saida.sub_base or "") != (sessao.sub_base or ""):
         return False
     if saida.motoboy_id is None or int(saida.motoboy_id) != int(sessao.motoboy_id):
         return False
-    if (saida.status or "").strip().upper() in STATUS_FORA_DA_VISAO_OPERACIONAL:
+    if not status_conta_na_quantidade_operacional(getattr(saida, "status", None)):
         return False
     return True
 

@@ -9,9 +9,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from conferencia_saida_pure import (
-    filtrar_status_conferencia,
+    filtrar_status_quantidade_operacional,
     status_agrupado_conferencia,
-    status_conta_na_conferencia,
+    status_conta_na_quantidade_operacional,
 )
 from models import (
     ConferenciaSaida,
@@ -30,7 +30,7 @@ from saida_operacional_utils import (
     filtrar_saidas_por_periodo_operacional,
     timestamp_operacional_saida,
 )
-from saida_sessao_service import STATUS_FORA_DA_VISAO_OPERACIONAL, _travar
+from saida_sessao_service import _travar
 
 STATUS_PENDENTE = "pendente"
 STATUS_RECONFERIR = "reconferir"
@@ -160,7 +160,7 @@ def listar_saidas_motoboy_dia(
 ) -> List[Saida]:
     """Pacotes do motoboy com data operacional == data_ref (reatribuição conta no dia D).
 
-    Exclui cancelados/encerrados. Entregue permanece: ainda é saída válida do dia.
+    Exclui cancelados/encerrados e entregues: quantidade operacional do que ainda está com o motoboy.
     """
     rows_all = carregar_saidas_candidatas_periodo(
         db,
@@ -170,7 +170,7 @@ def listar_saidas_motoboy_dia(
         fim=data_ref,
     )
     filtradas, _ = filtrar_saidas_por_periodo_operacional(db, rows_all, data_ref, data_ref)
-    return filtrar_status_conferencia(list(filtradas))
+    return filtrar_status_quantidade_operacional(list(filtradas))
 
 
 EVENTOS_CONFERENCIA_PACOTE = ("saida_conferida", "saida_reconferida")
@@ -246,7 +246,7 @@ def _saidas_relevantes_por_chave(
         ctx = ctx_map.get(int(s.id_saida))
         if deve_excluir_saida_operacional(ctx):
             continue
-        if not status_conta_na_conferencia(getattr(s, "status", None)):
+        if not status_conta_na_quantidade_operacional(getattr(s, "status", None)):
             continue
         ts = timestamp_operacional_saida(ctx, getattr(s, "timestamp", None))
         if ts is None:
@@ -346,7 +346,7 @@ def _saidas_operacionais_por_sessao_ids(
     sub_base: str,
     sessao_ids: List[int],
 ) -> Dict[int, List[Saida]]:
-    """Pacotes da visão operacional por sessão (ativo, mesmo motoboy/sub_base, fora cancelado/encerrado)."""
+    """Pacotes da quantidade operacional por sessão (ativo, fora cancelado/encerrado/entregue)."""
     ids = sorted({int(x) for x in sessao_ids if x is not None})
     if not ids:
         return {}
@@ -363,13 +363,11 @@ def _saidas_operacionais_por_sessao_ids(
         )
         .order_by(Saida.codigo, Saida.id_saida)
     ).all()
-    fora = {s.upper() for s in STATUS_FORA_DA_VISAO_OPERACIONAL}
     out: Dict[int, List[Saida]] = {sid: [] for sid in ids}
     vistos: Dict[int, set[int]] = {sid: set() for sid in ids}
     for sessao_id, saida in rows:
         sid = int(sessao_id)
-        status = (saida.status or "").strip().upper()
-        if status in fora:
+        if not status_conta_na_quantidade_operacional(getattr(saida, "status", None)):
             continue
         saida_id = int(saida.id_saida)
         if saida_id in vistos[sid]:

@@ -3,8 +3,10 @@ from types import SimpleNamespace
 
 from conferencia_saida_pure import (
     filtrar_status_conferencia,
+    filtrar_status_quantidade_operacional,
     montar_dias_conferencia_periodo,
     status_conta_na_conferencia,
+    status_conta_na_quantidade_operacional,
 )
 
 
@@ -21,6 +23,18 @@ def test_status_conta_na_conferencia_exclui_cancelado_e_encerrado():
     assert status_conta_na_conferencia("encerrado pelo sistema") is False
 
 
+def test_status_quantidade_operacional_exclui_entregue():
+    assert status_conta_na_quantidade_operacional("SAIU_PARA_ENTREGA") is True
+    assert status_conta_na_quantidade_operacional("EM_ROTA") is True
+    assert status_conta_na_quantidade_operacional("AGUARDANDO_CONFIRMACAO_SAIDA") is True
+    assert status_conta_na_quantidade_operacional("AUSENTE") is True
+    assert status_conta_na_quantidade_operacional("saiu") is True
+    assert status_conta_na_quantidade_operacional("ENTREGUE") is False
+    assert status_conta_na_quantidade_operacional("entregue") is False
+    assert status_conta_na_quantidade_operacional("CANCELADO") is False
+    assert status_conta_na_quantidade_operacional("ENCERRADO_SISTEMA") is False
+
+
 def test_filtrar_status_remove_cancelados_e_mantem_entregues():
     rows = [
         SimpleNamespace(id_saida=1, status="SAIU_PARA_ENTREGA"),
@@ -32,6 +46,18 @@ def test_filtrar_status_remove_cancelados_e_mantem_entregues():
     ]
     filtradas = filtrar_status_conferencia(rows)
     assert [s.id_saida for s in filtradas] == [1, 3, 5]
+
+
+def test_filtrar_quantidade_operacional_remove_entregues():
+    rows = [
+        SimpleNamespace(id_saida=1, status="SAIU_PARA_ENTREGA"),
+        SimpleNamespace(id_saida=2, status="CANCELADO"),
+        SimpleNamespace(id_saida=3, status="ENTREGUE"),
+        SimpleNamespace(id_saida=4, status="AUSENTE"),
+        SimpleNamespace(id_saida=5, status="EM_ROTA"),
+    ]
+    filtradas = filtrar_status_quantidade_operacional(rows)
+    assert [s.id_saida for s in filtradas] == [1, 4, 5]
 
 
 def test_saidas_por_motoboy_mesmo_filtro_exclui_um_ml_cancelado():

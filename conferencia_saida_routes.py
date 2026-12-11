@@ -11,7 +11,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from auth import get_current_user
-from conferencia_saida_pure import status_agrupado_conferencia
+from conferencia_saida_pure import (
+    filtrar_status_quantidade_operacional,
+    status_agrupado_conferencia,
+)
 from conferencia_saida_service import (
     STATUS_CONFERIDA,
     STATUS_PENDENTE,
@@ -278,7 +281,7 @@ def _detalhe_motoboy_dia_out(
 
 
 def _saidas_operacionais_sessao(db: Session, sessao: SaidaSessao) -> List[Saida]:
-    return list(
+    rows = list(
         db.scalars(
             select(Saida)
             .join(SaidaSessaoItem, SaidaSessaoItem.id_saida == Saida.id_saida)
@@ -291,6 +294,7 @@ def _saidas_operacionais_sessao(db: Session, sessao: SaidaSessao) -> List[Saida]
             .order_by(Saida.codigo, Saida.id_saida)
         ).all()
     )
+    return filtrar_status_quantidade_operacional(rows)
 
 
 def _detalhe_sessao_out(
@@ -554,6 +558,7 @@ def conferir_sessao(
                 payload=json.dumps({"sessao_id": sessao_id}),
             )
         )
+    row.qtd_no_momento = len(saidas)
     row.status = STATUS_CONFERIDA
     row.conferido_em = now
     row.conferido_por = getattr(current_user, "id", None)
