@@ -41,6 +41,9 @@ ALWAYS_SEND_TYPES = frozenset(
         "transferencia_resolvida",
         "transferencia_recusada",
         "pedido_recusado",
+        # Atribuição operacional (staff/troca) não deve respeitar opt-out legado
+        "pacotes_atribuidos",
+        "pacote_removido_carga",
     }
 )
 

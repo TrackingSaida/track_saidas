@@ -100,8 +100,10 @@ def _enqueue_atribuicao_push_externa(
     sub_base: Optional[str],
     motoboy_id: Optional[int],
     codigo: Optional[str] = None,
+    saida: Optional[Saida] = None,
+    motoboy_origem_id: Optional[int] = None,
 ) -> None:
-    """Digest de push quando staff atribui pacote (não o próprio motoboy)."""
+    """Push quando staff atribui pacote (código/label + ação + autor)."""
     if not motoboy_id or not sub_base:
         return
     try:
@@ -111,6 +113,20 @@ def _enqueue_atribuicao_push_externa(
     if role == 4:
         return
     try:
+        from saida_transferencia_service import eh_staff_role, notificar_atribuicao_staff
+
+        if eh_staff_role(role) and saida is not None:
+            notificar_atribuicao_staff(
+                db,
+                sub_base=sub_base,
+                saida=saida,
+                autor_user_id=getattr(current_user, "id", None),
+                motoboy_destino_id=int(motoboy_id),
+                motoboy_origem_id=motoboy_origem_id,
+            )
+            db.commit()
+            return
+
         from push_notification_service import enqueue_pacotes_atribuidos
 
         enqueue_pacotes_atribuidos(
@@ -1013,11 +1029,17 @@ def ler_saida(
         )
 
     # motoboy_id só é conhecido após resolver o destinatário.
-    fluxo_sessoes = bool(
+    from saida_transferencia_service import eh_staff_role
+
+    staff_atribuindo = eh_staff_role(role)
+    fluxo_sessoes_owner = bool(
         motoboy_id is not None
         and owner_row is not None
         and getattr(owner_row, "confirmacao_saida_sessoes_habilitada", False)
     )
+    # Staff atribui imediato (SAIU_PARA_ENTREGA, sem sessão), flag on/off igual.
+    # Motoboy bipando mantém AGUARDANDO + sessão quando a flag está ligada.
+    fluxo_sessoes = bool(fluxo_sessoes_owner and not staff_atribuindo)
     status_saida_lida = (
         STATUS_AGUARDANDO_CONFIRMACAO_SAIDA
         if fluxo_sessoes
@@ -1047,7 +1069,7 @@ def ler_saida(
 
         out.update(
             {
-                "fluxo_confirmacao_ativo": fluxo_sessoes,
+                "fluxo_confirmacao_ativo": fluxo_sessoes_owner,
                 "situacao": row.status,
                 "situacao_label": rotulo_situacao(row.status),
                 **campos_sessao_leitura(db, sessao),
@@ -1130,6 +1152,7 @@ def ler_saida(
                     sub_base=sub_base,
                     motoboy_id=motoboy_id,
                     codigo=codigo,
+                    saida=admitida,
                 )
                 return JSONResponse(
                     status_code=201,
@@ -1191,6 +1214,7 @@ def ler_saida(
                 sub_base=sub_base,
                 motoboy_id=motoboy_id,
                 codigo=codigo,
+                saida=row,
             )
             return JSONResponse(
                 status_code=201,
@@ -1251,6 +1275,7 @@ def ler_saida(
                 sub_base=sub_base,
                 motoboy_id=motoboy_id,
                 codigo=existente.codigo,
+                saida=existente,
             )
             return _resposta_leitura(existente, qr_result, sessao)
         except Exception:
@@ -1304,6 +1329,7 @@ def ler_saida(
                 sub_base=sub_base,
                 motoboy_id=motoboy_id,
                 codigo=existente.codigo,
+                saida=existente,
             )
             return _resposta_leitura(existente, qr_result, sessao)
         except Exception:
@@ -1337,6 +1363,7 @@ def ler_saida(
                 sub_base=sub_base,
                 motoboy_id=motoboy_id,
                 codigo=existente.codigo,
+                saida=existente,
             )
             return _resposta_leitura(existente, qr_result, sessao)
         except Exception:
@@ -1951,8 +1978,12 @@ def _lancar_avulso_impl(
     label_norm = _normalizar_label_avulso(payload.identificacao)
     codigos: List[str] = []
     saidas_criadas: List[dict] = []
+    from saida_transferencia_service import eh_staff_role
+
+    staff_atribuindo = eh_staff_role(role)
     status_inicial = STATUS_SAIU_PARA_ENTREGA if motoboy_id else "saiu"
-    if motoboy_id and fluxo_confirmacao_ativo(db, sub_base):
+    # Staff: sempre SAIU_PARA_ENTREGA sem sessão. Motoboy: flag on → AGUARDANDO.
+    if motoboy_id and (not staff_atribuindo) and fluxo_confirmacao_ativo(db, sub_base):
         status_inicial = STATUS_AGUARDANDO_CONFIRMACAO
     servico = canonicalize_servico("Avulso")
     excepcional = bool(motivo)
@@ -2055,23 +2086,38 @@ def _lancar_avulso_impl(
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Erro ao lançar avulso: {e}")
 
-    if motoboy_id and codigos:
-        _enqueue_atribuicao_push_externa(
-            db,
-            current_user=current_user,
-            sub_base=sub_base,
-            motoboy_id=motoboy_id,
-            codigo=codigos[0] if len(codigos) == 1 else None,
-        )
-        # Conta restante no digest (já +1 acima; adiciona N-1)
-        for _ in range(max(0, len(codigos) - 1)):
+    if motoboy_id and saidas_criadas:
+        from saida_transferencia_service import eh_staff_role as _eh_staff_push
+
+        if _eh_staff_push(role):
+            for item in saidas_criadas:
+                row_push = db.get(Saida, int(item["id_saida"]))
+                if row_push is None:
+                    continue
+                _enqueue_atribuicao_push_externa(
+                    db,
+                    current_user=current_user,
+                    sub_base=sub_base,
+                    motoboy_id=motoboy_id,
+                    codigo=item.get("codigo"),
+                    saida=row_push,
+                )
+        else:
             _enqueue_atribuicao_push_externa(
                 db,
                 current_user=current_user,
                 sub_base=sub_base,
                 motoboy_id=motoboy_id,
-                codigo=None,
+                codigo=codigos[0] if len(codigos) == 1 else None,
             )
+            for _ in range(max(0, len(codigos) - 1)):
+                _enqueue_atribuicao_push_externa(
+                    db,
+                    current_user=current_user,
+                    sub_base=sub_base,
+                    motoboy_id=motoboy_id,
+                    codigo=None,
+                )
 
     labels = [
         build_label_amigavel(
@@ -3354,10 +3400,15 @@ def atualizar_saida(
     )
     if reabre_ausente:
         raise_if_bloqueado_ausencias(db, obj.id_saida)
+    from saida_transferencia_service import (
+        eh_staff_role,
+        obsolecer_pendencias_da_saida,
+        tentar_gate_reatribuicao,
+    )
+
+    staff_atribuindo = eh_staff_role(getattr(current_user, "role", None))
     if reatribuicao_entregue:
         motoboy = _resolve_motoboy_for_subbase(db, sub_base, payload.motoboy_id)
-        from saida_transferencia_service import tentar_gate_reatribuicao
-
         tentar_gate_reatribuicao(
             db,
             saida=obj,
@@ -3365,6 +3416,11 @@ def atualizar_saida(
             motoboy_destino_id=int(motoboy.id_motoboy),
             solicitante_user_id=getattr(current_user, "id", None),
             solicitante_motoboy_id=getattr(current_user, "motoboy_id", None),
+            solicitante_role=getattr(current_user, "role", None),
+        )
+        # Gate não disparou: reatribuição imediata invalida pendência anterior.
+        obsolecer_pendencias_da_saida(
+            db, id_saida=id_saida, user_id=getattr(current_user, "id", None)
         )
         encerrar_item_da_operacao_anterior(
             db,
@@ -3377,14 +3433,17 @@ def atualizar_saida(
         obj.motoboy_id = motoboy.id_motoboy
         obj.entregador = payload.entregador or _get_motoboy_nome(db, motoboy)
         obj.entregador_id = None
-        obj.status = (
-            STATUS_AGUARDANDO_CONFIRMACAO
-            if fluxo_confirmacao_ativo(db, sub_base)
-            else STATUS_EM_ROTA
-        )
+        if staff_atribuindo:
+            obj.status = STATUS_SAIU_PARA_ENTREGA
+        else:
+            obj.status = (
+                STATUS_AGUARDANDO_CONFIRMACAO
+                if fluxo_confirmacao_ativo(db, sub_base)
+                else STATUS_EM_ROTA
+            )
         obj.data_hora_entrega = None
         _aplicar_detail_reatribuicao_entregue(db, obj.id_saida, motoboy.id_motoboy, obj.status)
-        if fluxo_confirmacao_ativo(db, sub_base):
+        if (not staff_atribuindo) and fluxo_confirmacao_ativo(db, sub_base):
             incluir_saida_na_sessao(
                 db,
                 saida=obj,
@@ -3400,8 +3459,6 @@ def atualizar_saida(
         motoboy = _resolve_motoboy_for_subbase(db, sub_base, payload.motoboy_id)
         trocou_motoboy = motoboy_anterior != motoboy.id_motoboy
         if trocou_motoboy:
-            from saida_transferencia_service import tentar_gate_reatribuicao
-
             tentar_gate_reatribuicao(
                 db,
                 saida=obj,
@@ -3409,6 +3466,10 @@ def atualizar_saida(
                 motoboy_destino_id=int(motoboy.id_motoboy),
                 solicitante_user_id=getattr(current_user, "id", None),
                 solicitante_motoboy_id=getattr(current_user, "motoboy_id", None),
+                solicitante_role=getattr(current_user, "role", None),
+            )
+            obsolecer_pendencias_da_saida(
+                db, id_saida=id_saida, user_id=getattr(current_user, "id", None)
             )
             encerrar_item_da_operacao_anterior(
                 db,
@@ -3420,20 +3481,23 @@ def atualizar_saida(
             )
         obj.motoboy_id = motoboy.id_motoboy
         obj.entregador = payload.entregador or _get_motoboy_nome(db, motoboy)
-        obj.status = (
-            STATUS_AGUARDANDO_CONFIRMACAO
-            if trocou_motoboy and fluxo_confirmacao_ativo(db, sub_base)
-            else STATUS_SAIU_PARA_ENTREGA
-        )
-        if trocou_motoboy and fluxo_confirmacao_ativo(db, sub_base):
-            incluir_saida_na_sessao(
-                db,
-                saida=obj,
-                sub_base=sub_base,
-                motoboy_id=int(obj.motoboy_id),
-                user_id=getattr(current_user, "id", None),
-                flag_ja_validada=True,
+        if staff_atribuindo:
+            obj.status = STATUS_SAIU_PARA_ENTREGA
+        else:
+            obj.status = (
+                STATUS_AGUARDANDO_CONFIRMACAO
+                if trocou_motoboy and fluxo_confirmacao_ativo(db, sub_base)
+                else STATUS_SAIU_PARA_ENTREGA
             )
+            if trocou_motoboy and fluxo_confirmacao_ativo(db, sub_base):
+                incluir_saida_na_sessao(
+                    db,
+                    saida=obj,
+                    sub_base=sub_base,
+                    motoboy_id=int(obj.motoboy_id),
+                    user_id=getattr(current_user, "id", None),
+                    flag_ja_validada=True,
+                )
         payload_changed["motoboy"] = (motoboy_anterior != obj.motoboy_id)
         payload_changed["executor"] = payload_changed["executor"] or payload_changed["motoboy"]
         payload_changed["status"] = True
@@ -3464,7 +3528,8 @@ def atualizar_saida(
         obj.status = novo_status
 
     if (
-        fluxo_confirmacao_ativo(db, sub_base)
+        (not staff_atribuindo)
+        and fluxo_confirmacao_ativo(db, sub_base)
         and obj.motoboy_id is not None
         and normalizar_status_saida(obj.status) in (STATUS_SAIU_PARA_ENTREGA, "saiu")
     ):
@@ -3587,6 +3652,8 @@ def atualizar_saida(
             sub_base=sub_base,
             motoboy_id=obj.motoboy_id,
             codigo=obj.codigo,
+            saida=obj,
+            motoboy_origem_id=motoboy_anterior,
         )
 
     invalidate_listar_cache(sub_base)

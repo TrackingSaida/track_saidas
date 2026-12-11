@@ -5289,7 +5289,10 @@ def assumir_entrega(
         raise_if_bloqueado_ausencias(db, id_saida)
     antigo = s.motoboy_id
     if antigo is not None and antigo != user.motoboy_id:
-        from saida_transferencia_service import tentar_gate_reatribuicao
+        from saida_transferencia_service import (
+            obsolecer_pendencias_da_saida,
+            tentar_gate_reatribuicao,
+        )
 
         tentar_gate_reatribuicao(
             db,
@@ -5298,6 +5301,11 @@ def assumir_entrega(
             motoboy_destino_id=int(user.motoboy_id),
             solicitante_user_id=getattr(user, "id", None),
             solicitante_motoboy_id=getattr(user, "motoboy_id", None),
+            solicitante_role=getattr(user, "role", None),
+        )
+        # Gate não disparou: troca imediata invalida pendência anterior.
+        obsolecer_pendencias_da_saida(
+            db, id_saida=id_saida, user_id=getattr(user, "id", None)
         )
     encerrar_item_da_operacao_anterior(
         db,
