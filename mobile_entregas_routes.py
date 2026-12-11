@@ -2401,6 +2401,40 @@ def rotas_iniciar(
 
 
 # ============================================================
+# GET /mobile/rota-carga-eventos
+# ============================================================
+@router.get("/rota-carga-eventos")
+def listar_rota_carga_eventos(
+    data: Optional[str] = None,
+    limit: int = 100,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_motoboy),
+):
+    """Histórico do dia: pedidos que entraram ou saíram após o início da entrega."""
+    motoboy_id = user.motoboy_id
+    sub_base = user.sub_base
+    if not motoboy_id or not sub_base:
+        raise HTTPException(status_code=403, detail="Sub-base não definida.")
+    if data:
+        try:
+            dia = date.fromisoformat(data.strip())
+        except ValueError:
+            dia = _hoje_operacional()
+    else:
+        dia = _hoje_operacional()
+    from rota_carga_aviso_service import listar_eventos_dia
+
+    itens = listar_eventos_dia(
+        db,
+        motoboy_id=int(motoboy_id),
+        sub_base=sub_base,
+        dia=dia,
+        limit=limit,
+    )
+    return {"data_ref": dia.isoformat(), "itens": itens}
+
+
+# ============================================================
 # GET /mobile/rotas/ativa
 # ============================================================
 @router.get("/rotas/ativa", response_model=RotasAtivaOut)
@@ -5359,6 +5393,23 @@ def assumir_entrega(
             user_id=user.id,
         )
     )
+    if antigo is not None and antigo != user.motoboy_id:
+        try:
+            from rota_carga_aviso_service import avisar_mudanca_carga_rota
+
+            avisar_mudanca_carga_rota(
+                db,
+                sub_base=user.sub_base,
+                id_saida=id_saida,
+                codigo=(getattr(s, "codigo", None) or "").strip() or str(id_saida),
+                motoboy_anterior_id=antigo,
+                motoboy_novo_id=user.motoboy_id,
+                ator_user_id=getattr(user, "id", None),
+                ator_motoboy_id=getattr(user, "motoboy_id", None),
+                status_anterior=status_norm,
+            )
+        except Exception:
+            logger.exception("aviso_carga_rota_assumir_failed id_saida=%s", id_saida)
     _garantir_cobranca_owner_saida(db, s, owner_valor)
     db.commit()
     if antigo is not None and antigo != user.motoboy_id:
