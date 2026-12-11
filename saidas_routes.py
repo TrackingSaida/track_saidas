@@ -3118,9 +3118,19 @@ def patch_saida_foto(
     if not sub_base:
         raise HTTPException(status_code=401, detail="Usuário inválido.")
     obj = _get_owned_saida(db, sub_base, id_saida)
-    _ensure_motoboy_owns_saida(current_user, obj)
     status_norm = normalizar_status_saida(obj.status)
     evento = (body.status or "").lower().strip()
+    if evento == "devolucao":
+        from models import Owner
+
+        owner = db.scalar(select(Owner).where(Owner.sub_base == sub_base))
+        if not owner or not bool(getattr(owner, "devolucao_sub_base_habilitada", False)):
+            raise HTTPException(
+                status_code=403,
+                detail="Devolução pelo app não está habilitada para esta base.",
+            )
+    else:
+        _ensure_motoboy_owns_saida(current_user, obj)
     alterar_status = bool(body.alterar_status) and evento != "lancar_avulso"
     if _status_esta_finalizado(status_norm) and alterar_status:
         raise HTTPException(status_code=422, detail=_status_finalizado_detail(obj, status_norm))

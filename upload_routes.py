@@ -28,7 +28,7 @@ from sqlalchemy import select, func
 
 from auth import get_current_user
 from db import get_db
-from models import User, Saida, SaidaDetail, SaidaHistorico, Motoboy
+from models import User, Saida, SaidaDetail, SaidaHistorico, Motoboy, Owner
 from upload_storage_utils import (
     B2_BUCKET_NAME,
     extract_foto_keys,
@@ -781,7 +781,16 @@ def upload_presign(
             raise HTTPException(status_code=422, detail="id_saida é obrigatório para este tipo.")
     else:
         saida = _ensure_saida_owned(db, sub_base, body.id_saida)
-        _ensure_motoboy_owns_saida(current_user, saida)
+        # Devolução (config ligada): qualquer pacote da sub_base; demais tipos exigem titularidade.
+        if tipo == "devolucao":
+            owner = db.scalar(select(Owner).where(Owner.sub_base == sub_base))
+            if not owner or not bool(getattr(owner, "devolucao_sub_base_habilitada", False)):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Devolução pelo app não está habilitada para esta base.",
+                )
+        else:
+            _ensure_motoboy_owns_saida(current_user, saida)
 
     ext = "jpg"
     if body.filename and "." in body.filename:

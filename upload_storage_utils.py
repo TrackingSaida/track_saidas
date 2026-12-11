@@ -193,7 +193,7 @@ def build_foto_item(
     created_at: Optional[str] = None,
 ) -> FotoItem:
     evento_norm = (evento or "").strip().lower()
-    if evento_norm not in ("entregue", "ausente"):
+    if evento_norm not in EVENTOS_FOTO:
         evento_norm = "legacy"
     return FotoItem(
         key=key.strip(),
@@ -202,6 +202,41 @@ def build_foto_item(
         photo_id=(photo_id or "").strip() or None,
         created_at=created_at or datetime.now(timezone.utc).isoformat(),
     )
+
+
+def _parse_foto_created_at(raw: Optional[str]) -> Optional[datetime]:
+    value = (raw or "").strip()
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def tem_foto_evento_apos(
+    items: List[FotoItem],
+    *,
+    evento: str,
+    after_ts: Optional[datetime] = None,
+) -> bool:
+    """True se existir foto tipada do evento; quando after_ts, exige created_at posterior."""
+    evento_norm = (evento or "").strip().lower()
+    after_cmp: Optional[datetime] = None
+    if after_ts is not None:
+        after_cmp = after_ts if after_ts.tzinfo else after_ts.replace(tzinfo=timezone.utc)
+    for item in items:
+        if str(item.get("evento") or "").strip().lower() != evento_norm:
+            continue
+        if after_cmp is None:
+            return True
+        created = _parse_foto_created_at(item.get("created_at"))
+        if created is not None and created > after_cmp:
+            return True
+    return False
 
 
 def collect_b2_keys_from_foto_urls(foto_urls: List[Optional[str]]) -> List[str]:
