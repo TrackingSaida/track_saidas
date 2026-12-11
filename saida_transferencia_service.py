@@ -1,13 +1,13 @@
-"""PRD-013 — transferência pendente de aceite quando o pacote já está em entrega.
+"""PRD-013 — transferência pendente de aceite.
 
-Gate: rota ativa no mapa, ou confirmação real ligada após "começar a entregar".
+Gate: staff só em rota ativa; motoboy em rota ativa ou SAIU/EM_ROTA (sem exigir flag).
 """
 from __future__ import annotations
 
 import json
 import logging
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -25,6 +25,45 @@ MSG_AGUARDANDO = (
     "Este pedido já está em entrega com o entregador atual. "
     "A transferência aguarda o aceite dele."
 )
+MSG_AGUARDANDO_SAIU = (
+    "Este pedido já saiu para entrega com o entregador atual. "
+    "A transferência aguarda o aceite dele."
+)
+
+STATUS_PENDENTE = "pendente"
+STATUS_ACEITA = "aceita"
+STATUS_RECUSADA = "recusada"
+STATUS_CANCELADA = "cancelada"
+STATUS_OBSOLETA = "obsoleta"
+
+STATUS_SAIU = "SAIU_PARA_ENTREGA"
+STATUS_EM_ROTA = "EM_ROTA"
+STATUS_AGUARDANDO = "AGUARDANDO_CONFIRMACAO_SAIDA"
+STATUS_ENTREGUE = "ENTREGUE"
+STATUS_AUSENTE = "AUSENTE"
+STATUS_ENVIADO_PARA_BASE = "ENVIADO_PARA_BASE"
+
+# Motoboy↔motoboy: aceite também sem rota se já confirmou saída / em rota.
+STATUS_ACEITE_MOTOBOY_SEM_ROTA = frozenset({STATUS_SAIU, "saiu", STATUS_EM_ROTA})
+ROLES_STAFF = frozenset({0, 1, 2})
+
+
+def eh_staff_role(role: Any) -> bool:
+    try:
+        return int(role) in ROLES_STAFF
+    except (TypeError, ValueError):
+        return False
+
+
+def status_exige_aceite_motoboy(status: Optional[str]) -> bool:
+    key = (status or "").strip()
+    if key in STATUS_ACEITE_MOTOBOY_SEM_ROTA:
+        return True
+    return key.upper() in {STATUS_SAIU, STATUS_EM_ROTA}
+
+
+def _now() -> datetime:
+    return datetime.utcnow()
 
 
 def _nome_motoboy(db: Session, motoboy_id: Optional[int]) -> Optional[str]:
@@ -40,6 +79,18 @@ def _nome_motoboy(db: Session, motoboy_id: Optional[int]) -> Optional[str]:
         return None
 
 
+def _nome_usuario(db: Session, user_id: Optional[int]) -> Optional[str]:
+    if user_id is None:
+        return None
+    user = db.get(User, int(user_id))
+    if user is None:
+        return None
+    nome = " ".join(
+        p for p in [(user.nome or "").strip(), (user.sobrenome or "").strip()] if p
+    ).strip()
+    return nome or (user.username or None)
+
+
 def _label_destino(
     db: Session,
     *,
@@ -53,22 +104,89 @@ def _label_destino(
         return "outra base"
     return "outro entregador"
 
-STATUS_PENDENTE = "pendente"
-STATUS_ACEITA = "aceita"
-STATUS_RECUSADA = "recusada"
-STATUS_CANCELADA = "cancelada"
-STATUS_OBSOLETA = "obsoleta"
 
-STATUS_SAIU = "SAIU_PARA_ENTREGA"
-STATUS_EM_ROTA = "EM_ROTA"
-STATUS_AGUARDANDO = "AGUARDANDO_CONFIRMACAO_SAIDA"
-STATUS_ENTREGUE = "ENTREGUE"
-STATUS_AUSENTE = "AUSENTE"
-STATUS_ENVIADO_PARA_BASE = "ENVIADO_PARA_BASE"
+def codigo_label_saida(db: Session, saida: Optional[Saida]) -> str:
+    """Código ou label amigável (avulso) para push e histórico."""
+    if saida is None:
+        return ""
+    codigo = (getattr(saida, "codigo", None) or "").strip()
+    servico = (getattr(saida, "servico", None) or "").strip().lower()
+    sub_base = (getattr(saida, "sub_base", None) or "").strip()
+    is_avulso = codigo.upper().startswith("AVULSO-") or "avulso" in servico
+    if is_avulso and sub_base and getattr(saida, "id_saida", None) is not None:
+        try:
+            from avulso_campos_service import labels_exibicao_por_saidas
+
+            labels = labels_exibicao_por_saidas(db, sub_base=sub_base, rows=[saida])
+            label = (labels.get(int(saida.id_saida)) or "").strip()
+            if label:
+                return label
+        except Exception:
+            logger.exception("codigo_label_saida_failed id_saida=%s", getattr(saida, "id_saida", None))
+    return codigo or str(getattr(saida, "id_saida", "") or "")
 
 
-def _now() -> datetime:
-    return datetime.utcnow()
+def _params_indicam_staff(
+    db: Session,
+    *,
+    solicitante_motoboy_id: Optional[int],
+    solicitante_user_id: Optional[int] = None,
+    solicitante_role: Any = None,
+) -> bool:
+    """Staff só com evidência: role 0/1/2 explícita ou User staff no banco.
+
+    Sem metadados ou user_id inválido → False (gate motoboy, mais restritivo).
+    """
+    if solicitante_motoboy_id is not None:
+        return False
+    if solicitante_role is not None:
+        return eh_staff_role(solicitante_role)
+    if solicitante_user_id is not None:
+        user = db.get(User, int(solicitante_user_id))
+        if user is None:
+            return False
+        try:
+            if int(getattr(user, "role", -1)) == 4:
+                return False
+        except (TypeError, ValueError):
+            pass
+        return eh_staff_role(getattr(user, "role", None))
+    return False
+
+
+def _solicitante_eh_staff(db: Session, transferencia: SaidaTransferenciaPendente) -> bool:
+    """Pós-aceite: pendência sem motoboy solicitante = operação/staff."""
+    if transferencia.solicitante_motoboy_id is not None:
+        return False
+    uid = transferencia.solicitante_user_id
+    if uid is not None:
+        user = db.get(User, int(uid))
+        if user is not None:
+            try:
+                if int(getattr(user, "role", -1)) == 4:
+                    return False
+            except (TypeError, ValueError):
+                pass
+            if eh_staff_role(getattr(user, "role", None)):
+                return True
+    # Criada pela operação web (sem motoboy no solicitante).
+    return transferencia.solicitante_motoboy_id is None
+
+
+def _label_solicitante(
+    db: Session,
+    *,
+    solicitante_user_id: Optional[int],
+    solicitante_motoboy_id: Optional[int],
+) -> str:
+    if solicitante_motoboy_id is not None:
+        return _nome_motoboy(db, solicitante_motoboy_id) or "Entregador"
+    return _nome_usuario(db, solicitante_user_id) or "Operação"
+
+
+def status_apos_atribuicao_staff() -> str:
+    """Staff nunca entra em confirmação de saída / sessão."""
+    return STATUS_SAIU
 
 
 def _raise_aguardando(
@@ -76,15 +194,21 @@ def _raise_aguardando(
     *,
     motoboy_origem_nome: Optional[str] = None,
     motoboy_destino_nome: Optional[str] = None,
+    em_rota_ativa: bool = True,
 ) -> None:
     origem = (motoboy_origem_nome or "").strip()
-    if origem:
+    if origem and em_rota_ativa:
         message = (
             f"Este pedido já está em entrega com {origem}. "
             "A transferência aguarda o aceite dele."
         )
+    elif origem:
+        message = (
+            f"Este pedido já saiu para entrega com {origem}. "
+            "A transferência aguarda o aceite dele."
+        )
     else:
-        message = MSG_AGUARDANDO
+        message = MSG_AGUARDANDO if em_rota_ativa else MSG_AGUARDANDO_SAIU
     raise HTTPException(
         status_code=409,
         detail={
@@ -185,35 +309,28 @@ def _push_origem(
     sub_base: str,
     transferencia_id: int,
     id_saida: int,
-    codigo: Optional[str],
-    motoboy_destino_id: Optional[int] = None,
-    repasse_base_id: Optional[int] = None,
+    codigo_label: str,
+    solicitante_label: str,
 ) -> None:
     try:
         from push_notification_service import send_to_motoboy
 
-        destino_label = _label_destino(
-            db,
-            motoboy_destino_id=motoboy_destino_id,
-            repasse_base_id=repasse_base_id,
-        )
-        codigo_label = codigo or str(id_saida)
+        label = (codigo_label or str(id_saida)).strip()
+        quem = (solicitante_label or "Alguém").strip()
         send_to_motoboy(
             db,
             motoboy_id=int(motoboy_id),
             sub_base=sub_base,
             tipo="transferencia_pendente",
             title="Transferência de pedido",
-            body=(
-                f"{destino_label} quer assumir o pedido {codigo_label}. "
-                "Pode sair da sua rota se você aceitar."
-            ),
+            body=f"{label} — {quem} pediu a transferência",
             data={
                 "tipo": "transferencia_pendente",
                 "transferencia_id": int(transferencia_id),
                 "id_saida": int(id_saida),
-                "codigo": codigo_label,
-                "motoboy_destino_nome": destino_label,
+                "codigo": label,
+                "acao": "pediu_transferencia",
+                "autor": quem,
             },
             chave_dedupe=f"transferencia_pendente:{transferencia_id}",
         )
@@ -233,6 +350,8 @@ def _push_resolucao(
     title: str,
     body: str,
     resolvida_por_nome: Optional[str] = None,
+    codigo_label: Optional[str] = None,
+    id_saida: Optional[int] = None,
 ) -> None:
     if motoboy_id is None:
         return
@@ -250,11 +369,95 @@ def _push_resolucao(
                 "tipo": tipo,
                 "transferencia_id": int(transferencia_id),
                 "resolvida_por_nome": resolvida_por_nome,
+                "codigo": codigo_label,
+                "id_saida": id_saida,
+                "autor": resolvida_por_nome,
             },
             chave_dedupe=f"{tipo}:{transferencia_id}",
         )
     except Exception:
         logger.exception("push_transferencia_resolucao_failed tipo=%s id=%s", tipo, transferencia_id)
+
+
+def notificar_atribuicao_pacote(
+    db: Session,
+    *,
+    sub_base: str,
+    saida: Saida,
+    autor: str,
+    motoboy_destino_id: Optional[int],
+    motoboy_origem_id: Optional[int] = None,
+    dedupe_suffix: Optional[str] = None,
+) -> None:
+    """Push padronizado: código/label + ação + autor (origem e/ou destino)."""
+    try:
+        from push_notification_service import send_to_motoboy
+
+        label = codigo_label_saida(db, saida)
+        quem = (autor or "Operação").strip() or "Operação"
+        sid = int(saida.id_saida)
+        sufixo = dedupe_suffix or quem
+        if motoboy_origem_id is not None and (
+            motoboy_destino_id is None or int(motoboy_origem_id) != int(motoboy_destino_id)
+        ):
+            send_to_motoboy(
+                db,
+                motoboy_id=int(motoboy_origem_id),
+                sub_base=sub_base,
+                tipo="pacote_removido_carga",
+                title="Pacote removido da sua carga",
+                body=f"{label} removido da sua carga por {quem}",
+                data={
+                    "tipo": "pacote_removido_carga",
+                    "id_saida": sid,
+                    "codigo": label,
+                    "acao": "removido_da_carga",
+                    "autor": quem,
+                },
+                chave_dedupe=f"pacote_removido_carga:{sid}:{motoboy_origem_id}:{sufixo}",
+            )
+        if motoboy_destino_id is not None:
+            send_to_motoboy(
+                db,
+                motoboy_id=int(motoboy_destino_id),
+                sub_base=sub_base,
+                tipo="pacotes_atribuidos",
+                title="Pacote atribuído",
+                body=f"{label} atribuído por {quem}",
+                data={
+                    "tipo": "pacotes_atribuidos",
+                    "id_saida": sid,
+                    "codigo": label,
+                    "acao": "atribuido",
+                    "autor": quem,
+                },
+                chave_dedupe=f"pacotes_atribuidos:{sid}:{motoboy_destino_id}:{sufixo}",
+            )
+    except Exception:
+        logger.exception(
+            "notificar_atribuicao_pacote_failed id_saida=%s", getattr(saida, "id_saida", None)
+        )
+
+
+def notificar_atribuicao_staff(
+    db: Session,
+    *,
+    sub_base: str,
+    saida: Saida,
+    autor_user_id: Optional[int],
+    motoboy_destino_id: Optional[int],
+    motoboy_origem_id: Optional[int] = None,
+) -> None:
+    """Push imediato staff: código/label + ação + autor."""
+    notificar_atribuicao_pacote(
+        db,
+        sub_base=sub_base,
+        saida=saida,
+        autor=_nome_usuario(db, autor_user_id) or "Operação",
+        motoboy_destino_id=motoboy_destino_id,
+        motoboy_origem_id=motoboy_origem_id,
+        dedupe_suffix=str(autor_user_id) if autor_user_id is not None else "staff",
+    )
 
 
 def solicitar_reatribuicao(
@@ -266,15 +469,16 @@ def solicitar_reatribuicao(
     repasse_base_id: Optional[int] = None,
     solicitante_user_id: Optional[int] = None,
     solicitante_motoboy_id: Optional[int] = None,
+    solicitante_role: Any = None,
     raise_conflict: bool = True,
+    exigir_rota_ativa: bool = False,
 ) -> SaidaTransferenciaPendente:
-    """Cria/atualiza pendência quando a transferência exige aceite do titular.
+    """Cria/atualiza pendência de aceite (rota ativa e/ou status SAIU entre motoboys).
 
-    Gate: pacote em rota ativa no mapa, OU confirmação real ligada com
-    status já em entrega (após "começar a entregar"). rota_id pode ser null.
+    Não altera posse. Se raise_conflict, dispara HTTP 409 após commit da pendência.
+    rota_id pode ser nulo quando o aceite é só por status (motoboy↔motoboy).
     """
-    from rota_carga_aviso_service import exige_aceite_transferencia
-
+    _ = solicitante_role
     origem_id = getattr(saida, "motoboy_id", None)
     if origem_id is None:
         raise HTTPException(status_code=422, detail="Pedido sem entregador atual.")
@@ -285,9 +489,7 @@ def solicitar_reatribuicao(
         id_saida=int(saida.id_saida),
         sub_base=sub_base,
     )
-    if rota is None and not exige_aceite_transferencia(
-        db, saida=saida, sub_base=sub_base
-    ):
+    if exigir_rota_ativa and rota is None:
         raise HTTPException(
             status_code=422,
             detail="Pedido não está em entrega iniciada; use a reatribuição imediata.",
@@ -299,7 +501,9 @@ def solicitar_reatribuicao(
     existing = pendencia_ativa_da_saida(db, int(saida.id_saida))
     now = _now()
     rota_id = int(rota.id) if rota is not None else None
-    route_rev = int(getattr(rota, "route_revision", 0) or 0) if rota is not None else None
+    route_revision_ref = (
+        int(getattr(rota, "route_revision", 0) or 0) if rota is not None else None
+    )
     if existing:
         existing.motoboy_destino_id = (
             int(motoboy_destino_id) if motoboy_destino_id is not None else None
@@ -312,7 +516,7 @@ def solicitar_reatribuicao(
             int(solicitante_motoboy_id) if solicitante_motoboy_id is not None else None
         )
         existing.rota_id = rota_id
-        existing.route_revision_ref = route_rev
+        existing.route_revision_ref = route_revision_ref
         existing.criada_em = now
         row = existing
     else:
@@ -329,7 +533,7 @@ def solicitar_reatribuicao(
                 int(solicitante_motoboy_id) if solicitante_motoboy_id is not None else None
             ),
             rota_id=rota_id,
-            route_revision_ref=route_rev,
+            route_revision_ref=route_revision_ref,
             status=STATUS_PENDENTE,
             criada_em=now,
         )
@@ -368,9 +572,12 @@ def solicitar_reatribuicao(
         sub_base=sub_base,
         transferencia_id=int(row.id),
         id_saida=int(saida.id_saida),
-        codigo=getattr(saida, "codigo", None),
-        motoboy_destino_id=motoboy_destino_id,
-        repasse_base_id=repasse_base_id,
+        codigo_label=codigo_label_saida(db, saida),
+        solicitante_label=_label_solicitante(
+            db,
+            solicitante_user_id=solicitante_user_id,
+            solicitante_motoboy_id=solicitante_motoboy_id,
+        ),
     )
     db.commit()
     db.refresh(row)
@@ -379,6 +586,7 @@ def solicitar_reatribuicao(
             int(row.id),
             motoboy_origem_nome=origem_nome,
             motoboy_destino_nome=destino_nome,
+            em_rota_ativa=rota is not None,
         )
     return row
 
@@ -392,15 +600,34 @@ def tentar_gate_reatribuicao(
     repasse_base_id: Optional[int] = None,
     solicitante_user_id: Optional[int] = None,
     solicitante_motoboy_id: Optional[int] = None,
+    solicitante_role: Any = None,
 ) -> bool:
-    """Se exige aceite (rota ativa ou pós-começar a entregar), pendência + 409."""
-    from rota_carga_aviso_service import exige_aceite_transferencia
-
+    """Gate: staff só rota ativa; motoboy rota ativa ou SAIU/EM_ROTA (flag on/off igual)."""
     origem_id = getattr(saida, "motoboy_id", None)
     if origem_id is None:
         return False
-    if not exige_aceite_transferencia(db, saida=saida, sub_base=sub_base):
+    if motoboy_destino_id is not None and int(motoboy_destino_id) == int(origem_id):
         return False
+
+    rota = pacote_em_rota_ativa(
+        db,
+        motoboy_id=int(origem_id),
+        id_saida=int(saida.id_saida),
+        sub_base=sub_base,
+    )
+    is_staff = _params_indicam_staff(
+        db,
+        solicitante_motoboy_id=solicitante_motoboy_id,
+        solicitante_user_id=solicitante_user_id,
+        solicitante_role=solicitante_role,
+    )
+    if is_staff:
+        if rota is None:
+            return False
+    else:
+        if rota is None and not status_exige_aceite_motoboy(getattr(saida, "status", None)):
+            return False
+
     solicitar_reatribuicao(
         db,
         saida=saida,
@@ -410,6 +637,7 @@ def tentar_gate_reatribuicao(
         solicitante_user_id=solicitante_user_id,
         solicitante_motoboy_id=solicitante_motoboy_id,
         raise_conflict=True,
+        exigir_rota_ativa=False,
     )
     return True  # unreachable when raise_conflict
 
@@ -427,7 +655,11 @@ def aplicar_reatribuicao_apos_aceite(
     transferencia: SaidaTransferenciaPendente,
     resolvida_por_user_id: Optional[int],
 ) -> Dict[str, Any]:
-    """Aplica troca de titular + remove da rota do origem."""
+    """Aplica troca de titular + remove da rota do origem.
+
+    Pós-aceite staff: sempre SAIU_PARA_ENTREGA sem sessão.
+    Pós-aceite motoboy: regra atual da flag de confirmação.
+    """
     from saida_sessao_service import fluxo_confirmacao_ativo, incluir_saida_na_sessao
     from saidas_routes import (
         STATUS_AGUARDANDO_CONFIRMACAO_SAIDA,
@@ -441,6 +673,7 @@ def aplicar_reatribuicao_apos_aceite(
     origem_id = int(transferencia.motoboy_origem_id)
     status_norm = normalizar_status_saida(saida.status)
     status_anterior = saida.status
+    solicitante_staff = _solicitante_eh_staff(db, transferencia)
 
     encerrar_item_da_operacao_anterior(
         db,
@@ -474,8 +707,15 @@ def aplicar_reatribuicao_apos_aceite(
             saida.repasse_base_id = None
         saida.entregador = _motoboy_nome(db, motoboy)
         saida.entregador_id = None
-        fluxo = fluxo_confirmacao_ativo(db, sub_base)
-        if status_norm == STATUS_ENTREGUE:
+        fluxo = False if solicitante_staff else fluxo_confirmacao_ativo(db, sub_base)
+        if solicitante_staff:
+            if status_norm == STATUS_ENTREGUE:
+                saida.data_hora_entrega = None
+                _aplicar_detail_reatribuicao_entregue(
+                    db, int(saida.id_saida), int(motoboy.id_motoboy), STATUS_SAIU_PARA_ENTREGA
+                )
+            saida.status = STATUS_SAIU_PARA_ENTREGA
+        elif status_norm == STATUS_ENTREGUE:
             saida.data_hora_entrega = None
             if fluxo:
                 saida.status = STATUS_AGUARDANDO_CONFIRMACAO_SAIDA
@@ -520,6 +760,7 @@ def aplicar_reatribuicao_apos_aceite(
         )
     )
 
+    label = codigo_label_saida(db, saida)
     destino_foi_solicitante = (
         motoboy_novo is not None
         and transferencia.solicitante_motoboy_id is not None
@@ -528,15 +769,12 @@ def aplicar_reatribuicao_apos_aceite(
     try:
         from rota_carga_aviso_service import avisar_mudanca_carga_rota
 
-        # Origem aceitou: não notificar a si na saída. Se o destino pediu a
-        # transferência, ele já recebe o push de resolução — evita duplicar.
         if not destino_foi_solicitante:
             avisar_mudanca_carga_rota(
                 db,
                 sub_base=sub_base,
                 id_saida=int(saida.id_saida),
-                codigo=(getattr(saida, "codigo", None) or "").strip()
-                or str(saida.id_saida),
+                codigo=label or str(saida.id_saida),
                 motoboy_anterior_id=origem_id,
                 motoboy_novo_id=motoboy_novo,
                 ator_user_id=resolvida_por_user_id,
@@ -546,25 +784,33 @@ def aplicar_reatribuicao_apos_aceite(
     except Exception:
         logger.exception("aviso_carga_rota_apos_aceite_failed id_saida=%s", saida.id_saida)
 
-    if motoboy_novo is not None and not destino_foi_solicitante:
-        try:
-            from rota_carga_aviso_service import motoboy_em_entrega
-            from push_notification_service import enqueue_pacotes_atribuidos
-
-            # Evita push duplicado: se já em entrega, o digest de entrada cobre.
-            if not motoboy_em_entrega(db, motoboy_id=motoboy_novo, sub_base=sub_base):
-                enqueue_pacotes_atribuidos(
-                    db,
-                    motoboy_id=motoboy_novo,
-                    sub_base=sub_base,
-                    codigo=(getattr(saida, "codigo", None) or "").strip()
-                    or str(saida.id_saida),
-                )
-        except Exception:
-            logger.exception("enqueue_pacotes_apos_aceite_failed id_saida=%s", saida.id_saida)
+    if motoboy_novo is not None:
+        if solicitante_staff:
+            notificar_atribuicao_staff(
+                db,
+                sub_base=sub_base,
+                saida=saida,
+                autor_user_id=transferencia.solicitante_user_id,
+                motoboy_destino_id=motoboy_novo,
+                motoboy_origem_id=None,
+            )
+        elif not destino_foi_solicitante:
+            autor_moto = (
+                _nome_motoboy(db, transferencia.solicitante_motoboy_id)
+                or _nome_usuario(db, transferencia.solicitante_user_id)
+                or "Entregador"
+            )
+            notificar_atribuicao_pacote(
+                db,
+                sub_base=sub_base,
+                saida=saida,
+                autor=autor_moto,
+                motoboy_destino_id=motoboy_novo,
+                motoboy_origem_id=None,
+                dedupe_suffix=f"aceite:{transferencia.id}",
+            )
 
     origem_nome = _nome_motoboy(db, origem_id) or "O entregador"
-    codigo_label = getattr(saida, "codigo", None) or saida.id_saida
     _push_resolucao(
         db,
         motoboy_id=transferencia.solicitante_motoboy_id,
@@ -572,8 +818,10 @@ def aplicar_reatribuicao_apos_aceite(
         transferencia_id=int(transferencia.id),
         tipo="transferencia_resolvida",
         title="Transferência aceita",
-        body=f"{origem_nome} aceitou a transferência do pedido {codigo_label}.",
+        body=f"{label} — {origem_nome} aceitou a transferência",
         resolvida_por_nome=origem_nome,
+        codigo_label=label,
+        id_saida=int(saida.id_saida),
     )
     return {
         "ok": True,
@@ -669,8 +917,7 @@ def recusar_transferencia(
         )
     )
     origem_nome = _nome_motoboy(db, int(row.motoboy_origem_id)) or "O entregador"
-    codigo_label = getattr(saida, "codigo", None) if saida else None
-    codigo_label = codigo_label or row.id_saida
+    label = codigo_label_saida(db, saida) if saida else str(row.id_saida)
     _push_resolucao(
         db,
         motoboy_id=row.solicitante_motoboy_id,
@@ -678,8 +925,10 @@ def recusar_transferencia(
         transferencia_id=int(row.id),
         tipo="transferencia_recusada",
         title="Transferência recusada",
-        body=f"{origem_nome} recusou a transferência do pedido {codigo_label}.",
+        body=f"{label} — {origem_nome} recusou a transferência",
         resolvida_por_nome=origem_nome,
+        codigo_label=label,
+        id_saida=int(row.id_saida),
     )
     db.commit()
     return {
@@ -733,6 +982,9 @@ def cancelar_transferencia(
             payload=json.dumps({"transferencia_id": int(row.id)}, ensure_ascii=False),
         )
     )
+    saida_cancel = db.get(Saida, int(row.id_saida))
+    label_cancel = codigo_label_saida(db, saida_cancel) if saida_cancel else str(row.id_saida)
+    autor_cancel = _nome_usuario(db, uid) or _nome_motoboy(db, mid) or "Operação"
     _push_resolucao(
         db,
         motoboy_id=int(row.motoboy_origem_id),
@@ -740,7 +992,10 @@ def cancelar_transferencia(
         transferencia_id=int(row.id),
         tipo="transferencia_resolvida",
         title="Transferência cancelada",
-        body="A solicitação de transferência foi cancelada.",
+        body=f"{label_cancel} — {autor_cancel} cancelou a transferência",
+        resolvida_por_nome=autor_cancel,
+        codigo_label=label_cancel,
+        id_saida=int(row.id_saida),
     )
     db.commit()
     return {
@@ -766,8 +1021,29 @@ def obsolecer_pendencias_da_saida(
         ).all()
     )
     now = _now()
+    saida = db.get(Saida, int(id_saida))
     for row in rows:
         row.status = STATUS_OBSOLETA
         row.resolvida_em = now
         row.resolvida_por_user_id = user_id
+        db.add(
+            SaidaHistorico(
+                id_saida=int(id_saida),
+                evento="transferencia_obsoleta",
+                status_anterior=getattr(saida, "status", None),
+                status_novo=getattr(saida, "status", None),
+                motoboy_id_anterior=int(row.motoboy_origem_id),
+                motoboy_id_novo=int(row.motoboy_destino_id)
+                if row.motoboy_destino_id is not None
+                else None,
+                user_id=user_id,
+                payload=json.dumps(
+                    {
+                        "transferencia_id": int(row.id),
+                        "motivo": "reatribuicao_imediata_ou_baixa",
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+        )
     return len(rows)
