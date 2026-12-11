@@ -100,6 +100,7 @@ def _enqueue_atribuicao_push_externa(
     sub_base: Optional[str],
     motoboy_id: Optional[int],
     codigo: Optional[str] = None,
+    id_saida: Optional[int] = None,
 ) -> None:
     """Digest de push quando staff atribui pacote (não o próprio motoboy)."""
     if not motoboy_id or not sub_base:
@@ -111,13 +112,33 @@ def _enqueue_atribuicao_push_externa(
     if role == 4:
         return
     try:
+        from rota_carga_aviso_service import (
+            avisar_pedido_entrou_na_rota,
+            motoboy_em_entrega,
+        )
+
+        codigo_limpo = (codigo or "").strip() or (
+            str(id_saida) if id_saida is not None else None
+        )
+        if motoboy_em_entrega(db, motoboy_id=int(motoboy_id), sub_base=sub_base):
+            avisar_pedido_entrou_na_rota(
+                db,
+                motoboy_destino_id=int(motoboy_id),
+                sub_base=sub_base,
+                id_saida=id_saida,
+                codigo=codigo_limpo,
+                ator_user_id=getattr(current_user, "id", None),
+                ator_motoboy_id=getattr(current_user, "motoboy_id", None),
+            )
+            db.commit()
+            return
         from push_notification_service import enqueue_pacotes_atribuidos
 
         enqueue_pacotes_atribuidos(
             db,
             motoboy_id=int(motoboy_id),
             sub_base=sub_base,
-            codigo=(codigo or "").strip() or None,
+            codigo=codigo_limpo,
         )
         db.commit()
     except Exception:
@@ -126,6 +147,44 @@ def _enqueue_atribuicao_push_externa(
             db.rollback()
         except Exception:
             pass
+
+
+def _avisar_carga_rota_se_aplicavel(
+    db: Session,
+    *,
+    sub_base: Optional[str],
+    id_saida: Optional[int],
+    codigo: Optional[str],
+    motoboy_anterior_id: Optional[int],
+    motoboy_novo_id: Optional[int],
+    current_user: User,
+    status_anterior: Optional[str] = None,
+) -> Dict[str, bool]:
+    try:
+        from rota_carga_aviso_service import avisar_mudanca_carga_rota
+
+        codigo_limpo = (codigo or "").strip() or (
+            str(id_saida) if id_saida is not None else None
+        )
+        return avisar_mudanca_carga_rota(
+            db,
+            sub_base=sub_base,
+            id_saida=id_saida,
+            codigo=codigo_limpo,
+            motoboy_anterior_id=motoboy_anterior_id,
+            motoboy_novo_id=motoboy_novo_id,
+            ator_user_id=getattr(current_user, "id", None),
+            ator_motoboy_id=getattr(current_user, "motoboy_id", None),
+            status_anterior=status_anterior,
+        )
+    except Exception:
+        logger.exception(
+            "aviso_carga_rota_failed id_saida=%s anterior=%s novo=%s",
+            id_saida,
+            motoboy_anterior_id,
+            motoboy_novo_id,
+        )
+        return {"saiu": False, "entrou": False}
 
 
 def remove_delivery_from_open_routes(*args, **kwargs):
@@ -3573,6 +3632,19 @@ def atualizar_saida(
             )
         )
 
+    avisos_rota = {"saiu": False, "entrou": False}
+    if cancelando or (motoboy_anterior != motoboy_novo):
+        avisos_rota = _avisar_carga_rota_se_aplicavel(
+            db,
+            sub_base=sub_base,
+            id_saida=id_saida,
+            codigo=getattr(obj, "codigo", None),
+            motoboy_anterior_id=motoboy_anterior,
+            motoboy_novo_id=None if cancelando else motoboy_novo,
+            current_user=current_user,
+            status_anterior=status_anterior,
+        )
+
     try:
         db.commit()
         db.refresh(obj)
@@ -3580,13 +3652,14 @@ def atualizar_saida(
         db.rollback()
         raise HTTPException(500, "Erro ao atualizar saída.")
 
-    if payload_changed.get("motoboy") and obj.motoboy_id:
+    if payload_changed.get("motoboy") and obj.motoboy_id and not avisos_rota.get("entrou"):
         _enqueue_atribuicao_push_externa(
             db,
             current_user=current_user,
             sub_base=sub_base,
             motoboy_id=obj.motoboy_id,
             codigo=obj.codigo,
+            id_saida=id_saida,
         )
 
     invalidate_listar_cache(sub_base)
@@ -3609,6 +3682,8 @@ def deletar_saida(
     _check_delete_window_or_409(obj.timestamp)
 
     try:
+        anterior = obj.motoboy_id
+        codigo = getattr(obj, "codigo", None)
         encerrar_item_da_operacao_anterior(
             db,
             sub_base=sub_base,
@@ -3616,6 +3691,16 @@ def deletar_saida(
             id_saida=id_saida,
             motivo="DESATRIBUIDO",
             user_id=getattr(current_user, "id", None),
+        )
+        _avisar_carga_rota_se_aplicavel(
+            db,
+            sub_base=sub_base,
+            id_saida=id_saida,
+            codigo=codigo,
+            motoboy_anterior_id=anterior,
+            motoboy_novo_id=None,
+            current_user=current_user,
+            status_anterior=getattr(obj, "status", None),
         )
         db.delete(obj)
         db.commit()

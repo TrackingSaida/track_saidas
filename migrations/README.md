@@ -1,5 +1,18 @@
 # Migrações
 
+## motoboy_rota_carga_eventos.sql
+
+**Obrigatória antes** do deploy do aviso de pedidos que entram/saem da carga em entrega.
+Sem ela a API responde **500** ao reatribuir em entrega iniciada ou ao listar o histórico.
+Aditiva e idempotente.
+
+- Tabela `motoboy_rota_carga_eventos`.
+- Colunas `peer_key` / `peer_label` em `push_digest` e unique por peer.
+
+```bash
+psql "$DATABASE_URL" -f migrations/motoboy_rota_carga_eventos.sql
+```
+
 ## mobile_telemetry_user_id.sql
 
 **Obrigatória antes** do deploy que aceita telemetria de operador (admin/coletador) além de motoboy.
