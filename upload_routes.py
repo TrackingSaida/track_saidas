@@ -309,6 +309,44 @@ def _nome_entregador_saida(db: Session, saida: Saida) -> str:
     return f"{user.nome or ''} {user.sobrenome or ''}".strip() or (user.username or "").strip()
 
 
+def _codigo_exibicao_saida(db: Session, saida: Saida) -> str:
+    """Código interno ou label amigável do avulso (mesma regra de Registros/detalhe)."""
+    codigo = (saida.codigo or "").strip()
+    if not codigo:
+        return ""
+    cod_up = codigo.upper()
+    srv_low = str(saida.servico or "").lower()
+    if not (cod_up.startswith("AVULSO-") or "avulso" in srv_low):
+        return codigo
+    sub_base = (saida.sub_base or "").strip()
+    if not sub_base:
+        return codigo
+    try:
+        from types import SimpleNamespace
+
+        from avulso_campos_service import labels_exibicao_por_saidas
+
+        labels = labels_exibicao_por_saidas(
+            db,
+            sub_base=sub_base,
+            rows=[
+                SimpleNamespace(
+                    id_saida=int(saida.id_saida),
+                    codigo=codigo,
+                    base=saida.base,
+                )
+            ],
+        )
+        label = (labels.get(int(saida.id_saida)) or "").strip()
+        return label or codigo
+    except Exception:
+        logger.exception(
+            "codigo_exibicao_saida_failed id_saida=%s",
+            getattr(saida, "id_saida", None),
+        )
+        return codigo
+
+
 def _build_comprovante_resumo(
     db: Session,
     *,
@@ -328,8 +366,9 @@ def _build_comprovante_resumo(
             observacao = (detail.observacao_entrega or "").strip()
     entregador_primeiro = _primeiro_nome(_nome_entregador_saida(db, saida))
     label_entregador = "Entregue por" if status_label == "Entregue" else "Motoboy"
+    codigo_exibicao = _codigo_exibicao_saida(db, saida) or "—"
 
-    linhas: List[Tuple[str, str]] = [("Código", (saida.codigo or "").strip() or "—")]
+    linhas: List[Tuple[str, str]] = [("Código", codigo_exibicao)]
     linhas.append(("Status", status_label))
     if data_hora:
         label_dt = "Data/hora da entrega" if status_label == "Entregue" else "Data/hora"
@@ -345,7 +384,7 @@ def _build_comprovante_resumo(
 
     caption_parts = [
         f"Comprovante — {status_label}",
-        f"Código: {(saida.codigo or '').strip() or '—'}",
+        f"Código: {codigo_exibicao}",
     ]
     if data_hora:
         caption_parts.append(f"{'Entrega' if status_label == 'Entregue' else 'Registro'}: {data_hora}")
@@ -357,7 +396,7 @@ def _build_comprovante_resumo(
         caption_parts.append(f"Motivo: {motivo}")
 
     return {
-        "codigo": (saida.codigo or "").strip(),
+        "codigo": codigo_exibicao,
         "status": status_label,
         "data_hora": data_hora,
         "nome_recebedor": nome_recebedor or None,
@@ -1041,7 +1080,10 @@ def get_comprovante_watermark_image(
     image_bytes, _, _ = _load_comprovante_image_bytes(db, saida=saida, index=index)
 
     try:
-        watermarked = _build_watermark_image_bytes(image_bytes=image_bytes, codigo=saida.codigo or "")
+        watermarked = _build_watermark_image_bytes(
+            image_bytes=image_bytes,
+            codigo=_codigo_exibicao_saida(db, saida) or saida.codigo or "",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Erro ao gerar watermark: {e}")
 
@@ -1091,7 +1133,9 @@ def export_comprovante(
         getattr(current_user, "id", None),
     )
 
-    raw_filename = f"comprovante-{(saida.codigo or id_saida)}.jpg".replace("/", "-")
+    raw_filename = f"comprovante-{(resumo.get('codigo') or saida.codigo or id_saida)}.jpg".replace(
+        "/", "-"
+    )
     filename = _header_latin1_safe(raw_filename, max_len=180) or "comprovante.jpg"
     # Metadados em header precisam ser latin-1; o JPEG já traz o texto completo (Unicode).
     return StreamingResponse(

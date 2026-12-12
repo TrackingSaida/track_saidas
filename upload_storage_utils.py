@@ -28,6 +28,7 @@ if "backblazeb2.com" in B2_ENDPOINT_URL:
         _B2_REGION = match.group(1)
 
 _OBJECT_KEY_SAIDA_RE = re.compile(r"^saida/(\d+)/")
+_EVENTO_FROM_KEY_ORDER = ("devolucao", "lancar_avulso", "entregue", "ausente")
 
 
 class FotoItem(TypedDict, total=False):
@@ -36,6 +37,17 @@ class FotoItem(TypedDict, total=False):
     tentativa: int
     photo_id: Optional[str]
     created_at: Optional[str]
+
+
+def infer_evento_from_key(object_key: str) -> Optional[str]:
+    """Infere evento tipado pelo path (ex.: saida/1/devolucao/a.jpg)."""
+    key = (object_key or "").strip().lower()
+    if not key:
+        return None
+    for evento in _EVENTO_FROM_KEY_ORDER:
+        if f"/{evento}/" in key:
+            return evento
+    return None
 
 
 def b2_configured() -> bool:
@@ -86,13 +98,23 @@ def _coerce_foto_item(raw: Any) -> Optional[FotoItem]:
         key = raw.strip()
         if not key:
             return None
-        return FotoItem(key=key, evento="legacy", tentativa=1, photo_id=None, created_at=None)
+        return FotoItem(
+            key=key,
+            evento=infer_evento_from_key(key) or "legacy",
+            tentativa=1,
+            photo_id=None,
+            created_at=None,
+        )
     if isinstance(raw, dict):
         key = str(raw.get("key") or "").strip()
         if not key:
             return None
         evento_raw = str(raw.get("evento") or "legacy").strip().lower()
         evento = evento_raw if evento_raw in EVENTOS_FOTO else "legacy"
+        # Path tipado manda: evita metadata errada (ex.: entregue + key …/devolucao/…).
+        inferred = infer_evento_from_key(key)
+        if inferred:
+            evento = inferred
         try:
             tentativa = int(raw.get("tentativa") or 1)
         except (TypeError, ValueError):
