@@ -3122,13 +3122,13 @@ def patch_saida_foto(
     evento = (body.status or "").lower().strip()
     if evento == "devolucao":
         from models import Owner
+        from devolucao_permissao import assert_user_pode_devolver
 
         owner = db.scalar(select(Owner).where(Owner.sub_base == sub_base))
-        if not owner or not bool(getattr(owner, "devolucao_sub_base_habilitada", False)):
-            raise HTTPException(
-                status_code=403,
-                detail="Devolução pelo app não está habilitada para esta base.",
-            )
+        assert_user_pode_devolver(
+            current_user,
+            config_ligada=bool(owner and getattr(owner, "devolucao_sub_base_habilitada", False)),
+        )
     else:
         _ensure_motoboy_owns_saida(current_user, obj)
     alterar_status = bool(body.alterar_status) and evento != "lancar_avulso"

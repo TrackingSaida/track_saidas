@@ -16,6 +16,26 @@ def test_rotulo_acao_devolucao_padrao():
     assert ROTULOS_ACAO["devolucao"] == "Devolvido à base coletada"
 
 
+def test_pode_devolver_pacotes_por_perfil():
+    from devolucao_permissao import pode_devolver_pacotes
+
+    assert pode_devolver_pacotes(role=1, config_ligada=True) is True
+    assert pode_devolver_pacotes(role=2, config_ligada=True) is True
+    assert pode_devolver_pacotes(role=0, config_ligada=True) is True
+    assert pode_devolver_pacotes(role=3, config_ligada=True) is True
+    assert pode_devolver_pacotes(role=1, config_ligada=False) is False
+
+    assert (
+        pode_devolver_pacotes(role=4, config_ligada=True, pode_realizar_coleta=True) is True
+    )
+    assert (
+        pode_devolver_pacotes(role=4, config_ligada=True, pode_realizar_coleta=False) is False
+    )
+    assert (
+        pode_devolver_pacotes(role=4, config_ligada=False, pode_realizar_coleta=True) is False
+    )
+
+
 def test_payload_devolucao_prioriza_base_coletada():
     data = parse_historico_payload(
         json.dumps(

@@ -4156,6 +4156,18 @@ def _require_devolucao_habilitada(db: Session, sub_base: Optional[str]) -> Owner
     return owner
 
 
+def _require_devolucao_autorizada(db: Session, user: User) -> Owner:
+    """Config ligada + staff (0–3) ou motoboy com pode_realizar_coleta."""
+    from devolucao_permissao import assert_user_pode_devolver
+
+    owner = _require_devolucao_habilitada(db, user.sub_base)
+    assert_user_pode_devolver(
+        user,
+        config_ligada=bool(getattr(owner, "devolucao_sub_base_habilitada", False)),
+    )
+    return owner
+
+
 def _get_saida_for_devolucao(db: Session, id_saida: int, sub_base: str) -> Saida:
     obj = db.get(Saida, id_saida)
     if not obj or obj.sub_base != sub_base:
@@ -4229,9 +4241,9 @@ def buscar_pacote_devolucao(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_mobile_scan_user),
 ):
-    """Localiza qualquer pacote da sub_base para devolução (config ligada)."""
+    """Localiza qualquer pacote da sub_base para devolução (config + permissão)."""
     sub_base = user.sub_base
-    _require_devolucao_habilitada(db, sub_base)
+    _require_devolucao_autorizada(db, user)
     from saidas_routes import _buscar_saida_codigo_exato, _normalizar_codigo_busca_listar
     from saida_operacional_pure import rotulo_situacao
 
@@ -4281,7 +4293,7 @@ def marcar_devolver(
     )
 
     sub_base = user.sub_base
-    _require_devolucao_habilitada(db, sub_base)
+    _require_devolucao_autorizada(db, user)
     s = _get_saida_for_devolucao(db, id_saida, sub_base)
     status_norm = normalizar_status_saida(s.status)
     ja_cancelado = status_norm == STATUS_CANCELADO
