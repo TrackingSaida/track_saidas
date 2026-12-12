@@ -941,7 +941,9 @@ def lancar_avulso_coleta(
         motoboy = db.get(Motoboy, int(motoboy_id)) if motoboy_id else None
     from leitura_manual_auth import resolve_avulso_exige_foto
 
-    avulso_exige_foto = resolve_avulso_exige_foto(db, sub_base=sub_base, motoboy=motoboy)
+    avulso_exige_foto = resolve_avulso_exige_foto(
+        db, sub_base=sub_base, motoboy=motoboy, role=role
+    )
 
     foto_keys: List[str] = []
     for k in list(payload.foto_object_keys or []):

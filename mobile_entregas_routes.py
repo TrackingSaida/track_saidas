@@ -162,6 +162,36 @@ def get_current_motoboy(
     return ensure_motoboy_session(db, user)
 
 
+def _role_int(user: User) -> int:
+    try:
+        return int(getattr(user, "role", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _is_staff_entrega_role(role: int) -> bool:
+    """Root/admin/operador podem dar baixa/assumir no mobile (sem ser motoboy)."""
+    return role in (0, 1, 2)
+
+
+def get_current_entrega_actor(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> User:
+    """Motoboy (4) ou staff de operação (0–2) para baixa/ocorrência/assumir."""
+    role = _role_int(user)
+    if role == 4:
+        return ensure_motoboy_session(db, user)
+    if _is_staff_entrega_role(role):
+        if not (getattr(user, "sub_base", None) or "").strip():
+            raise HTTPException(status_code=403, detail="Sub-base não definida.")
+        return user
+    raise HTTPException(
+        status_code=403,
+        detail="Acesso restrito a entregadores ou operação (root/admin/operador).",
+    )
+
+
 def get_current_mobile_scan_user(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -590,6 +620,37 @@ def _get_saida_for_motoboy(db: Session, id_saida: int, motoboy_id: int, sub_base
             },
         )
     return obj
+
+
+def _get_saida_for_actor(db: Session, id_saida: int, user: User) -> Saida:
+    """Motoboy: dono atual. Staff: mesma sub_base e sem titular motoboy (já assumido)."""
+    role = _role_int(user)
+    sub_base = (getattr(user, "sub_base", None) or "").strip()
+    if role == 4:
+        return _get_saida_for_motoboy(db, id_saida, int(user.motoboy_id), sub_base)
+    obj = db.get(Saida, id_saida)
+    if not obj or (obj.sub_base or "").strip() != sub_base:
+        raise HTTPException(status_code=404, detail="Entrega não encontrada.")
+    if obj.motoboy_id is not None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "ASSUMIR_ANTES_DA_BAIXA",
+                "id_saida": int(id_saida),
+                "message": "Assuma o pacote antes de registrar a entrega ou ocorrência.",
+            },
+        )
+    return obj
+
+
+def _id_entregador_credito(user: User) -> int:
+    """Crédito de fechamento: motoboy = id; staff = 0 (sem crédito a entregador)."""
+    if _role_int(user) == 4:
+        try:
+            return int(getattr(user, "motoboy_id", 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+    return 0
 
 
 def _get_detail_for_saida(db: Session, id_saida: int) -> Optional[SaidaDetail]:
@@ -2852,10 +2913,16 @@ def rotas_resumo(
 def detalhe_entrega(
     id_saida: int,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_motoboy),
+    user: User = Depends(get_current_entrega_actor),
 ):
-    """Detalhe de uma entrega para o app."""
-    s = _get_saida_for_motoboy(db, id_saida, user.motoboy_id, user.sub_base)
+    """Detalhe de uma entrega para o app (motoboy dono ou staff na sub_base)."""
+    role = _role_int(user)
+    if role == 4:
+        s = _get_saida_for_motoboy(db, id_saida, user.motoboy_id, user.sub_base)
+    else:
+        s = db.get(Saida, id_saida)
+        if not s or (s.sub_base or "").strip() != (user.sub_base or "").strip():
+            raise HTTPException(status_code=404, detail="Entrega não encontrada.")
     detail = _get_detail_for_saida(db, s.id_saida)
     ocorrencia_map = _carregar_data_hora_ocorrencia_map(db, [id_saida])
     item = _saida_to_item(s, detail, data_hora_ocorrencia=ocorrencia_map.get(id_saida), db=db)
@@ -2872,10 +2939,16 @@ def detalhe_entrega(
 def historico_entrega(
     id_saida: int,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_motoboy),
+    user: User = Depends(get_current_entrega_actor),
 ):
-    """Linha do tempo da entrega (escopo motoboy + sub_base)."""
-    _get_saida_for_motoboy(db, id_saida, user.motoboy_id, user.sub_base)
+    """Linha do tempo da entrega (escopo motoboy dono ou staff na sub_base)."""
+    role = _role_int(user)
+    if role == 4:
+        _get_saida_for_motoboy(db, id_saida, user.motoboy_id, user.sub_base)
+    else:
+        s = db.get(Saida, id_saida)
+        if not s or (s.sub_base or "").strip() != (user.sub_base or "").strip():
+            raise HTTPException(status_code=404, detail="Entrega não encontrada.")
     items = listar_historico_saida(db, id_saida)
     return projetar_historico_mobile(items)
 
@@ -3407,10 +3480,17 @@ def atualizar_endereco(
 def _validar_saida_para_finalizacao_lote(
     s: Optional[Saida],
     acao: str,
-    motoboy_id: int,
+    motoboy_id: Optional[int],
     sub_base: str,
+    *,
+    staff: bool = False,
 ) -> Optional[str]:
-    if not s or (s.sub_base or "").strip() != (sub_base or "").strip() or s.motoboy_id != motoboy_id:
+    if not s or (s.sub_base or "").strip() != (sub_base or "").strip():
+        return "Pedido não encontrado ou não pertence a você"
+    if staff:
+        if s.motoboy_id is not None:
+            return "Assuma o pacote antes de finalizar"
+    elif s.motoboy_id != motoboy_id:
         return "Pedido não encontrado ou não pertence a você"
     status_norm = normalizar_status_saida(s.status)
     if _status_esta_finalizado(status_norm):
@@ -3460,7 +3540,7 @@ def _aplicar_ausente_lote(
         db.add(
             SaidaDetail(
                 id_saida=int(s.id_saida),
-                id_entregador=int(user.motoboy_id or 0),
+                id_entregador=_id_entregador_credito(user),
                 status=STATUS_AUSENTE,
                 motivo_ocorrencia=motivo.descricao,
                 observacao_ocorrencia=obs,
@@ -3489,7 +3569,7 @@ def _aplicar_ausente_lote(
 def finalizar_lote(
     body: FinalizarLoteBody,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_motoboy),
+    user: User = Depends(get_current_entrega_actor),
 ):
     """Finaliza pedidos em lote (parcial). Backend valida campos obrigatórios por pedido."""
     import time
@@ -3500,6 +3580,7 @@ def finalizar_lote(
 
     t0 = time.perf_counter()
     ids_unicos = list(dict.fromkeys(int(i) for i in body.ids))
+    staff_lote = _is_staff_entrega_role(_role_int(user))
 
     fluxo = fluxo_confirmacao_ativo(db, user.sub_base or "")
     candidatas = db.scalars(
@@ -3513,7 +3594,19 @@ def finalizar_lote(
     ids_restantes: List[int] = []
     for id_saida in ids_unicos:
         saida = por_id.get(id_saida)
-        if saida is None or not fluxo:
+        if saida is None:
+            ids_restantes.append(id_saida)
+            continue
+        if staff_lote:
+            # Staff só finaliza pacotes já assumidos (sem titular motoboy).
+            if saida.motoboy_id is not None:
+                obsoletos.append(
+                    FinalizarLoteObsoletoOut(id_saida=id_saida, reason="REATRIBUIDO")
+                )
+                continue
+            ids_restantes.append(id_saida)
+            continue
+        if not fluxo:
             ids_restantes.append(id_saida)
             continue
         reason = classificar_acao_obsoleta(
@@ -3543,7 +3636,9 @@ def finalizar_lote(
     details_map = _carregar_details_por_saida_ids(db, ids_restantes)
     campos_cache = build_campos_cache_for_sub_base(db, sub_base=user.sub_base or "")
 
-    active_route_ids = get_active_route_delivery_ids(db, user.motoboy_id)
+    active_route_ids = (
+        [] if staff_lote else get_active_route_delivery_ids(db, user.motoboy_id)
+    )
     active_route_set = set(active_route_ids or [])
 
     finalizados: List[FinalizarLoteItemOut] = []
@@ -3570,7 +3665,11 @@ def finalizar_lote(
 
                 s = por_id.get(id_saida)
                 bloqueio = _validar_saida_para_finalizacao_lote(
-                    s, body.acao, user.motoboy_id, user.sub_base
+                    s,
+                    body.acao,
+                    getattr(user, "motoboy_id", None),
+                    user.sub_base,
+                    staff=staff_lote,
                 )
                 if bloqueio:
                     bloqueados.append(
@@ -3596,6 +3695,7 @@ def finalizar_lote(
                             detail=detail,
                             overrides=None,
                             campos_cache=campos_cache,
+                            role=int(getattr(user, "role", 0) or 0),
                         )
                         if faltantes:
                             nested.rollback()
@@ -3623,6 +3723,7 @@ def finalizar_lote(
                             detail=detail,
                             overrides=overrides,
                             campos_cache=campos_cache,
+                            role=int(getattr(user, "role", 0) or 0),
                         )
                         if faltantes:
                             nested.rollback()
@@ -3685,16 +3786,18 @@ def finalizar_lote(
                     bloqueado, total = esta_bloqueado_por_ausencias(db, id_saida)
                     if not (bloqueado and total >= 3):
                         continue
-                    send_to_motoboy(
-                        db,
-                        motoboy_id=int(user.motoboy_id),
-                        sub_base=user.sub_base,
-                        tipo="bloqueio_ausencia",
-                        title="Pacote bloqueado",
-                        body="Este pacote atingiu o limite de ausências. Só a base pode liberar nova tentativa.",
-                        data={"id_saida": id_saida, "codigo": codigo},
-                        chave_dedupe=str(id_saida),
-                    )
+                    mb_push = getattr(user, "motoboy_id", None)
+                    if mb_push is not None:
+                        send_to_motoboy(
+                            db,
+                            motoboy_id=int(mb_push),
+                            sub_base=user.sub_base,
+                            tipo="bloqueio_ausencia",
+                            title="Pacote bloqueado",
+                            body="Este pacote atingiu o limite de ausências. Só a base pode liberar nova tentativa.",
+                            data={"id_saida": id_saida, "codigo": codigo},
+                            chave_dedupe=str(id_saida),
+                        )
                     send_to_staff_sub_base(
                         db,
                         sub_base=user.sub_base,
@@ -3764,20 +3867,21 @@ def marcar_entregue(
     id_saida: int,
     body: Optional[EntregueBody] = Body(None),
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_motoboy),
+    user: User = Depends(get_current_entrega_actor),
     x_client_action_id: Optional[str] = Header(None, alias="X-Client-Action-Id"),
 ):
     """Marca entrega como ENTREGUE. Permite SAIU_PARA_ENTREGA ou EM_ROTA (roteirização opcional).
     Se body for enviado, preenche tipo_recebedor, nome_recebedor, tipo_documento, numero_documento, observacao_entrega em saidas_detail."""
     client_action_id = norm_client_action_id(x_client_action_id)
     exigir_confirmacao_saidas(db, sub_base=user.sub_base, saida_ids=[id_saida])
-    s = _get_saida_for_motoboy(db, id_saida, user.motoboy_id, user.sub_base)
+    s = _get_saida_for_actor(db, id_saida, user)
     status_norm = normalizar_status_saida(s.status)
+    credito_entregador = _id_entregador_credito(user)
     audit_entrega(
         "marcar_entregue_attempt",
         id_saida=id_saida,
         user_id=user.id,
-        motoboy_id=user.motoboy_id,
+        motoboy_id=getattr(user, "motoboy_id", None),
         client_action_id=client_action_id,
         status_atual=status_norm,
         has_body=bool(body),
@@ -3803,10 +3907,12 @@ def marcar_entregue(
         detail = _get_detail_for_saida(db, id_saida)
         if detail:
             _set_if_present(detail)
+            if _is_staff_entrega_role(_role_int(user)):
+                detail.id_entregador = 0
         else:
             detail = SaidaDetail(
                 id_saida=id_saida,
-                id_entregador=user.motoboy_id,
+                id_entregador=credito_entregador,
                 status=s.status or STATUS_EM_ROTA,
                 tentativa=1,
             )
@@ -3893,6 +3999,7 @@ def marcar_entregue(
         contexto="ENTREGUE",
         detail=detail_atual,
         overrides=overrides,
+        role=int(getattr(user, "role", 0) or 0),
     )
     try:
         raise_if_campos_obrigatorios_faltando(faltantes)
@@ -3948,13 +4055,13 @@ def marcar_ausente(
     id_saida: int,
     body: AusenteBody,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_motoboy),
+    user: User = Depends(get_current_entrega_actor),
     x_client_action_id: Optional[str] = Header(None, alias="X-Client-Action-Id"),
 ):
     """Marca entrega como AUSENTE com motivo. Permite SAIU_PARA_ENTREGA ou EM_ROTA."""
     client_action_id = norm_client_action_id(x_client_action_id)
     exigir_confirmacao_saidas(db, sub_base=user.sub_base, saida_ids=[id_saida])
-    s = _get_saida_for_motoboy(db, id_saida, user.motoboy_id, user.sub_base)
+    s = _get_saida_for_actor(db, id_saida, user)
     status_norm = normalizar_status_saida(s.status)
     audit_entrega(
         "marcar_ausente_attempt",
@@ -4016,6 +4123,7 @@ def marcar_ausente(
         contexto="AUSENTE",
         detail=detail_atual,
         overrides={"observacao_ocorrencia": body.observacao} if body.observacao is not None else None,
+        role=int(getattr(user, "role", 0) or 0),
     )
     try:
         raise_if_campos_obrigatorios_faltando(faltantes)
@@ -4039,10 +4147,12 @@ def marcar_ausente(
     if detail:
         detail.motivo_ocorrencia = motivo.descricao
         detail.observacao_ocorrencia = obs
+        if _is_staff_entrega_role(_role_int(user)):
+            detail.id_entregador = 0
     else:
         detail = SaidaDetail(
             id_saida=id_saida,
-            id_entregador=0,
+            id_entregador=_id_entregador_credito(user),
             status=STATUS_AUSENTE,
             motivo_ocorrencia=motivo.descricao,
             observacao_ocorrencia=obs,
@@ -4074,16 +4184,18 @@ def marcar_ausente(
         bloqueado, total = esta_bloqueado_por_ausencias(db, id_saida)
         if bloqueado and total >= 3:
             codigo = (getattr(s, "codigo", None) or "").strip() or str(id_saida)
-            send_to_motoboy(
-                db,
-                motoboy_id=int(user.motoboy_id),
-                sub_base=user.sub_base,
-                tipo="bloqueio_ausencia",
-                title="Pacote bloqueado",
-                body="Este pacote atingiu o limite de ausências. Só a base pode liberar nova tentativa.",
-                data={"id_saida": id_saida, "codigo": codigo},
-                chave_dedupe=str(id_saida),
-            )
+            mb_push = getattr(user, "motoboy_id", None)
+            if mb_push is not None:
+                send_to_motoboy(
+                    db,
+                    motoboy_id=int(mb_push),
+                    sub_base=user.sub_base,
+                    tipo="bloqueio_ausencia",
+                    title="Pacote bloqueado",
+                    body="Este pacote atingiu o limite de ausências. Só a base pode liberar nova tentativa.",
+                    data={"id_saida": id_saida, "codigo": codigo},
+                    chave_dedupe=str(id_saida),
+                )
             send_to_staff_sub_base(
                 db,
                 sub_base=user.sub_base,
@@ -4837,6 +4949,33 @@ def scan_codigo(
         "saiu",
     ):
         if motoboy_id is None:
+            # Staff (0–2): pacote com titular → conflito para confirmar assume imediato.
+            if saida.motoboy_id is not None and _is_staff_entrega_role(role):
+                nome_atual = _nome_motoboy_atual(db, saida) or "outro motoboy"
+                registrar_log_leitura_critico(
+                    sub_base=sub_base,
+                    username=getattr(user, "username", None),
+                    origem=origem,
+                    tipo="saida",
+                    codigo=saida.codigo,
+                    resultado="staff_conflito_titular",
+                    role=role,
+                    motoboy_id=None,
+                    id_saida=saida.id_saida,
+                    origem_app="mobile",
+                    endpoint="/mobile/scan",
+                    db=db,
+                )
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "conflito": True,
+                        "motoboy_atual": nome_atual,
+                        "id_saida": saida.id_saida,
+                        "status_atual": status_norm,
+                        "staff_assume_imediato": True,
+                    },
+                )
             qr_result = apply_qr_payload_if_needed(saida, qr_payload_raw, servico)
             if not qr_result.get("updated"):
                 return _scan_response_com_qr(
@@ -5465,23 +5604,124 @@ def desatribuir_entrega(
 def assumir_entrega(
     id_saida: int,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_motoboy),
+    user: User = Depends(get_current_entrega_actor),
 ):
-    """Reatribui a entrega para o motoboy logado (após conflito no scan). Permite reassumir ENTREGUE de outro motoboy."""
+    """
+    Motoboy: reatribui para si (pode exigir aceite do origem).
+    Staff: assume imediato — limpa motoboy_id (crédito B), remove da rota da origem.
+    """
     s = db.get(Saida, id_saida)
     if not s or s.sub_base != user.sub_base:
         raise HTTPException(status_code=404, detail="Entrega não encontrada.")
     status_norm = normalizar_status_saida(s.status)
     if status_norm == STATUS_CANCELADO:
         raise HTTPException(status_code=422, detail=_status_finalizado_detail(s, status_norm))
+    if _status_esta_finalizado(status_norm) and status_norm != STATUS_ENTREGUE:
+        raise HTTPException(status_code=422, detail=_status_finalizado_detail(s, status_norm))
+
+    role = _role_int(user)
+    staff = _is_staff_entrega_role(role)
+    owner_valor = _owner_valor_por_sub_base(db, user, user.sub_base or "")
+
+    if staff:
+        if s.motoboy_id is None and status_norm != STATUS_ENTREGUE:
+            _garantir_cobranca_owner_saida(db, s, owner_valor)
+            db.commit()
+            return {"ok": True, "id_saida": id_saida, "staff": True}
+        if status_norm == STATUS_AUSENTE:
+            raise_if_bloqueado_ausencias(db, id_saida)
+        antigo = s.motoboy_id
+        from saida_transferencia_service import (
+            notificar_atribuicao_pacote,
+            obsolecer_pendencias_da_saida,
+        )
+
+        # Gate staff nunca pendência; ainda assim limpa pendências motoboy prévias.
+        obsolecer_pendencias_da_saida(
+            db, id_saida=id_saida, user_id=getattr(user, "id", None)
+        )
+        if antigo is not None:
+            encerrar_item_da_operacao_anterior(
+                db,
+                sub_base=user.sub_base,
+                motoboy_id=antigo,
+                id_saida=id_saida,
+                motivo="REATRIBUIDO",
+                user_id=getattr(user, "id", None),
+            )
+            autor = (getattr(user, "username", None) or "Operação").strip() or "Operação"
+            notificar_atribuicao_pacote(
+                db,
+                sub_base=user.sub_base or "",
+                saida=s,
+                autor=autor,
+                motoboy_destino_id=None,
+                motoboy_origem_id=int(antigo),
+                dedupe_suffix=f"staff:{getattr(user, 'id', 0)}",
+            )
+            try:
+                from rota_carga_aviso_service import avisar_mudanca_carga_rota
+
+                avisar_mudanca_carga_rota(
+                    db,
+                    sub_base=user.sub_base,
+                    id_saida=id_saida,
+                    codigo=(getattr(s, "codigo", None) or "").strip() or str(id_saida),
+                    motoboy_anterior_id=antigo,
+                    motoboy_novo_id=None,
+                    ator_user_id=getattr(user, "id", None),
+                    ator_motoboy_id=None,
+                    status_anterior=status_norm,
+                )
+            except Exception:
+                logger.exception("aviso_carga_rota_assumir_staff_failed id_saida=%s", id_saida)
+
+        s.motoboy_id = None
+        s.entregador = (getattr(user, "username", None) or "Operação").strip() or "Operação"
+        s.entregador_id = None
+        if status_norm == STATUS_ENTREGUE:
+            s.data_hora_entrega = None
+        s.status = STATUS_SAIU_PARA_ENTREGA
+        status_novo = STATUS_SAIU_PARA_ENTREGA
+        detail = _get_detail_for_saida(db, id_saida)
+        if detail:
+            detail.status = status_novo
+            detail.id_entregador = 0
+            if status_norm in (STATUS_AUSENTE, STATUS_ENTREGUE):
+                detail.tentativa = (detail.tentativa or 1) + 1
+        db.add(
+            SaidaHistorico(
+                id_saida=id_saida,
+                evento="reatribuicao",
+                status_anterior=status_norm,
+                status_novo=status_novo,
+                motoboy_id_anterior=antigo,
+                motoboy_id_novo=None,
+                user_id=user.id,
+            )
+        )
+        _garantir_cobranca_owner_saida(db, s, owner_valor)
+        db.commit()
+        registrar_log_leitura_critico(
+            sub_base=getattr(user, "sub_base", None),
+            username=getattr(user, "username", None),
+            origem="manual",
+            tipo="saida",
+            codigo=s.codigo,
+            resultado="staff_assumiu",
+            role=getattr(user, "role", None),
+            motoboy_id=None,
+            id_saida=s.id_saida,
+            origem_app="mobile",
+            endpoint="/mobile/entrega/{id_saida}/assumir",
+        )
+        return {"ok": True, "id_saida": id_saida, "staff": True}
+
+    # ——— Motoboy ———
     if status_norm == STATUS_ENTREGUE and s.motoboy_id == user.motoboy_id:
-        owner_valor = _owner_valor_por_sub_base(db, user, user.sub_base or "")
         _garantir_cobranca_owner_saida(db, s, owner_valor)
         db.commit()
         return {"ok": True, "id_saida": id_saida}
-    if _status_esta_finalizado(status_norm) and status_norm != STATUS_ENTREGUE:
-        raise HTTPException(status_code=422, detail=_status_finalizado_detail(s, status_norm))
-    owner_valor = _owner_valor_por_sub_base(db, user, user.sub_base or "")
     if s.motoboy_id == user.motoboy_id:
         _garantir_cobranca_owner_saida(db, s, owner_valor)
         db.commit()
@@ -5505,7 +5745,6 @@ def assumir_entrega(
             solicitante_motoboy_id=getattr(user, "motoboy_id", None),
             solicitante_role=getattr(user, "role", None),
         )
-        # Gate não disparou: troca imediata invalida pendência anterior.
         obsolecer_pendencias_da_saida(
             db, id_saida=id_saida, user_id=getattr(user, "id", None)
         )

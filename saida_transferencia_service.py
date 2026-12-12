@@ -1,6 +1,7 @@
 """PRD-013 — transferência pendente de aceite.
 
-Gate: staff só em rota ativa; motoboy em rota ativa ou SAIU/EM_ROTA (sem exigir flag).
+Gate: staff (0/1/2) nunca cria pendência (atribuição imediata, inclusive com rota ativa).
+Motoboy↔motoboy: pendência em rota ativa ou SAIU/EM_ROTA.
 """
 from __future__ import annotations
 
@@ -133,14 +134,21 @@ def _params_indicam_staff(
     solicitante_user_id: Optional[int] = None,
     solicitante_role: Any = None,
 ) -> bool:
-    """Staff só com evidência: role 0/1/2 explícita ou User staff no banco.
+    """Staff com evidência de role 0/1/2 (explícita ou User no banco).
 
+    Role staff prevalece sobre `solicitante_motoboy_id` residual em User staff.
     Sem metadados ou user_id inválido → False (gate motoboy, mais restritivo).
     """
+    if solicitante_role is not None:
+        if eh_staff_role(solicitante_role):
+            return True
+        try:
+            if int(solicitante_role) == 4:
+                return False
+        except (TypeError, ValueError):
+            pass
     if solicitante_motoboy_id is not None:
         return False
-    if solicitante_role is not None:
-        return eh_staff_role(solicitante_role)
     if solicitante_user_id is not None:
         user = db.get(User, int(solicitante_user_id))
         if user is None:
@@ -636,11 +644,21 @@ def tentar_gate_reatribuicao(
     solicitante_motoboy_id: Optional[int] = None,
     solicitante_role: Any = None,
 ) -> bool:
-    """Gate: staff só rota ativa; motoboy rota ativa ou SAIU/EM_ROTA (flag on/off igual)."""
+    """Gate: staff nunca pendência; motoboy rota ativa ou SAIU/EM_ROTA (flag on/off igual)."""
     origem_id = getattr(saida, "motoboy_id", None)
     if origem_id is None:
         return False
     if motoboy_destino_id is not None and int(motoboy_destino_id) == int(origem_id):
+        return False
+
+    is_staff = _params_indicam_staff(
+        db,
+        solicitante_motoboy_id=solicitante_motoboy_id,
+        solicitante_user_id=solicitante_user_id,
+        solicitante_role=solicitante_role,
+    )
+    # Staff (root/admin/operador): atribuição/assume sempre imediata, inclusive com rota ativa.
+    if is_staff:
         return False
 
     rota = pacote_em_rota_ativa(
@@ -649,18 +667,8 @@ def tentar_gate_reatribuicao(
         id_saida=int(saida.id_saida),
         sub_base=sub_base,
     )
-    is_staff = _params_indicam_staff(
-        db,
-        solicitante_motoboy_id=solicitante_motoboy_id,
-        solicitante_user_id=solicitante_user_id,
-        solicitante_role=solicitante_role,
-    )
-    if is_staff:
-        if rota is None:
-            return False
-    else:
-        if rota is None and not status_exige_aceite_motoboy(getattr(saida, "status", None)):
-            return False
+    if rota is None and not status_exige_aceite_motoboy(getattr(saida, "status", None)):
+        return False
 
     solicitar_reatribuicao(
         db,

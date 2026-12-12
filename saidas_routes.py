@@ -1947,7 +1947,10 @@ def _lancar_avulso_impl(
         )
 
     avulso_exige_foto = resolve_avulso_exige_foto(
-        db, sub_base=sub_base, motoboy=motoboy_row
+        db,
+        sub_base=sub_base,
+        motoboy=motoboy_row,
+        role=int(getattr(current_user, "role", 0) or 0),
     )
     from upload_storage_utils import MAX_FOTOS_POR_EVENTO_TENTATIVA
 
@@ -3230,6 +3233,7 @@ def patch_saida_foto(
             contexto=contexto_validacao,
             detail=detail_row,
             overrides={"foto_url": payload},
+            role=int(getattr(current_user, "role", 0) or 0),
         )
         try:
             raise_if_campos_obrigatorios_faltando(faltantes)
@@ -3483,7 +3487,11 @@ def atualizar_saida(
             sub_base=sub_base,
             motoboy_destino_id=int(motoboy.id_motoboy),
             solicitante_user_id=getattr(current_user, "id", None),
-            solicitante_motoboy_id=getattr(current_user, "motoboy_id", None),
+            solicitante_motoboy_id=(
+                None
+                if staff_atribuindo
+                else getattr(current_user, "motoboy_id", None)
+            ),
             solicitante_role=getattr(current_user, "role", None),
         )
         # Gate não disparou: reatribuição imediata invalida pendência anterior.
@@ -3533,7 +3541,11 @@ def atualizar_saida(
                 sub_base=sub_base,
                 motoboy_destino_id=int(motoboy.id_motoboy),
                 solicitante_user_id=getattr(current_user, "id", None),
-                solicitante_motoboy_id=getattr(current_user, "motoboy_id", None),
+                solicitante_motoboy_id=(
+                    None
+                    if staff_atribuindo
+                    else getattr(current_user, "motoboy_id", None)
+                ),
                 solicitante_role=getattr(current_user, "role", None),
             )
             obsolecer_pendencias_da_saida(
@@ -3585,6 +3597,7 @@ def atualizar_saida(
                 saida=obj,
                 contexto=contexto_validacao,
                 detail=detail_row,
+                role=int(getattr(current_user, "role", 0) or 0),
             )
             raise_if_campos_obrigatorios_faltando(faltantes)
         # Com motoboy, não persistir legado "saiu": a listagem mobile de pendentes
