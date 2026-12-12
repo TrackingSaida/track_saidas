@@ -202,6 +202,7 @@ class UserResponse(BaseModel):
     confirmacao_saida_sessoes_habilitada: bool = False
     bloquear_saida_sem_coleta: bool = False
     exigir_coleta_antes_da_entrada: bool = False
+    devolucao_sub_base_habilitada: bool = False
     pode_lancar_avulso: bool = True
     pode_criar_avulso_coleta: bool = True
     pode_criar_avulso_saida: bool = True
@@ -559,6 +560,9 @@ def _claims(user: User, owner: Owner, sub_base: Optional[str] = None) -> Dict[st
         ),
         "exigir_coleta_antes_da_entrada": bool(
             getattr(owner, "exigir_coleta_antes_da_entrada", False)
+        ),
+        "devolucao_sub_base_habilitada": bool(
+            getattr(owner, "devolucao_sub_base_habilitada", False)
         ),
         # Política global: staff (root/admin/operador) também recebe no JWT.
         "avulso_exige_foto": bool(getattr(owner, "default_avulso_exige_foto", False)),
@@ -1370,6 +1374,7 @@ async def read_users_me(
     exigir_coleta_antes_da_entrada = bool(
         getattr(current_user, "exigir_coleta_antes_da_entrada", False)
     )
+    devolucao_habilitada = bool(getattr(current_user, "devolucao_sub_base_habilitada", False))
     sub_base = (
         getattr(current_user, "sub_base", None)
         or getattr(db_user, "sub_base", None)
@@ -1392,6 +1397,7 @@ async def read_users_me(
             exigir_coleta_antes_da_entrada = bool(
                 getattr(owner, "exigir_coleta_antes_da_entrada", False)
             )
+            devolucao_habilitada = bool(getattr(owner, "devolucao_sub_base_habilitada", False))
     if live_role == 4:
         avulso_exige_foto = bool(getattr(current_user, "avulso_exige_foto", False))
     elif owner is not None:
@@ -1430,6 +1436,7 @@ async def read_users_me(
         confirmacao_saida_sessoes_habilitada=confirmacao_sessoes,
         bloquear_saida_sem_coleta=bloquear_saida_sem_coleta,
         exigir_coleta_antes_da_entrada=exigir_coleta_antes_da_entrada,
+        devolucao_sub_base_habilitada=devolucao_habilitada,
         pode_lancar_avulso=bool(getattr(current_user, "pode_lancar_avulso", True)) if live_role == 4 else True,
         pode_criar_avulso_coleta=bool(getattr(current_user, "pode_criar_avulso_coleta", True)) if live_role == 4 else True,
         pode_criar_avulso_saida=bool(getattr(current_user, "pode_criar_avulso_saida", True)) if live_role == 4 else True,
