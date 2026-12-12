@@ -178,7 +178,15 @@ def validate_campos_obrigatorios_conclusao(
     detail: Optional[SaidaDetail],
     overrides: Optional[Dict[str, Optional[str]]] = None,
     campos_cache: Optional[Dict[tuple, List[str]]] = None,
+    role: Optional[int] = None,
+    exigir_foto: Optional[bool] = None,
 ) -> List[str]:
+    """
+    Valida campos obrigatórios na conclusão (entregue/ausente).
+
+    Foto/comprovante: obrigatória só para motoboy (role 4). Staff (0–2) é isento.
+    Use `exigir_foto=False` para forçar isenção; `True` para forçar exigência.
+    """
     sub_base = (getattr(saida, "sub_base", None) or "").strip()
     if not sub_base:
         return []
@@ -195,10 +203,20 @@ def validate_campos_obrigatorios_conclusao(
             servico=getattr(saida, "servico", None),
             contexto=contexto,
         )
+    try:
+        role_int = int(role) if role is not None else None
+    except (TypeError, ValueError):
+        role_int = None
+    if exigir_foto is None:
+        # Sem role: comportamento legado (exige foto se configurada) — preferir passar role.
+        exigir_foto_campo = role_int is None or role_int == 4
+    else:
+        exigir_foto_campo = bool(exigir_foto)
+
     faltantes: List[str] = []
     for campo in obrigatorios:
         if campo == "foto":
-            if not _has_foto(detail, overrides=overrides):
+            if exigir_foto_campo and not _has_foto(detail, overrides=overrides):
                 faltantes.append(campo)
             continue
         if campo == "recebedor":

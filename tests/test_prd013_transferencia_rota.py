@@ -187,11 +187,17 @@ def _motoboy_user(motoboy_id=10, user_id=1):
     )()
 
 
-def _staff_user(user_id=99):
+def _staff_user(user_id=99, motoboy_id=None):
     return type(
         "StaffUser",
         (),
-        {"id": user_id, "role": 1, "sub_base": "base-a", "motoboy_id": None},
+        {
+            "id": user_id,
+            "role": 1,
+            "sub_base": "base-a",
+            "motoboy_id": motoboy_id,
+            "username": "admin",
+        },
     )()
 
 
@@ -230,8 +236,9 @@ def test_gate_cria_pendencia_sem_trocar_posse(mock_res, mock_orig):
             saida=a,
             sub_base="base-a",
             motoboy_destino_id=11,
-            solicitante_user_id=99,
-            solicitante_role=1,
+            solicitante_user_id=2,
+            solicitante_motoboy_id=11,
+            solicitante_role=4,
         )
     assert err.value.status_code == 409
     assert err.value.detail["code"] == CODE_AGUARDANDO
@@ -514,51 +521,113 @@ def test_staff_sem_rota_ativa_sem_gate(mock_res, mock_orig):
 
 @patch("saida_transferencia_service._push_origem")
 @patch("saida_transferencia_service._push_resolucao")
-@patch("saida_transferencia_service.notificar_atribuicao_staff")
-def test_staff_rota_ativa_aceite_sem_sessao(mock_notif, mock_res, mock_orig):
-    """Staff + rota ativa → 409; aceite → SAIU_PARA_ENTREGA sem sessão (flag on)."""
+def test_staff_rota_ativa_sem_gate_imediato(mock_res, mock_orig):
+    """Staff + rota ativa: sem pendência (atribuição imediata no caller)."""
     db = _sqlite()
     _base(db)
-    owner = db.get(Owner, 1)
-    owner.confirmacao_saida_sessoes_habilitada = True
-    db.commit()
     a = _saida(db, "S2")
     b = _saida(db, "S3")
     _rota_ativa(db, 10, [int(a.id_saida), int(b.id_saida)])
 
-    with pytest.raises(HTTPException) as err:
-        tentar_gate_reatribuicao(
+    gated = tentar_gate_reatribuicao(
+        db,
+        saida=a,
+        sub_base="base-a",
+        motoboy_destino_id=11,
+        solicitante_user_id=99,
+        solicitante_role=1,
+    )
+    assert gated is False
+    assert pendencia_ativa_da_saida(db, int(a.id_saida)) is None
+
+
+@patch("saida_transferencia_service._push_origem")
+@patch("saida_transferencia_service._push_resolucao")
+def test_staff_com_motoboy_id_residual_sem_gate(mock_res, mock_orig):
+    """Role staff prevalece sobre solicitante_motoboy_id residual."""
+    from saida_transferencia_service import _params_indicam_staff
+
+    db = _sqlite()
+    _base(db)
+    assert (
+        _params_indicam_staff(
             db,
-            saida=a,
-            sub_base="base-a",
-            motoboy_destino_id=11,
+            solicitante_motoboy_id=99,
             solicitante_user_id=99,
             solicitante_role=1,
         )
-    assert err.value.status_code == 409
-    assert err.value.detail["code"] == CODE_AGUARDANDO
-    pend = pendencia_ativa_da_saida(db, int(a.id_saida))
-    assert pend is not None
-    assert pend.solicitante_motoboy_id is None
-
-    result = aceitar_transferencia(
+        is True
+    )
+    a = _saida(db, "SR1")
+    b = _saida(db, "SR2")
+    _rota_ativa(db, 10, [int(a.id_saida), int(b.id_saida)])
+    gated = tentar_gate_reatribuicao(
         db,
-        transferencia_id=int(pend.id),
-        motoboy_id=10,
+        saida=a,
         sub_base="base-a",
-        user_id=1,
+        motoboy_destino_id=11,
+        solicitante_user_id=99,
+        solicitante_motoboy_id=99,
+        solicitante_role=1,
     )
-    assert result["status"] == STATUS_ACEITA
+    assert gated is False
+    assert pendencia_ativa_da_saida(db, int(a.id_saida)) is None
+
+
+@patch("saida_transferencia_service.notificar_atribuicao_pacote")
+@patch("saida_transferencia_service._push_origem")
+@patch("saida_transferencia_service._push_resolucao")
+def test_assumir_staff_limpa_motoboy_e_rota(mock_res, mock_orig, mock_notif):
+    """Staff assume: motoboy_id None, fora da rota, id_entregador=0 (crédito B)."""
+    from models import SaidaDetail
+
+    db = _sqlite()
+    _base(db)
+    # SaidaDetail pode não estar no schema mínimo; cria via DDL se preciso
+    dialect = sqlite.dialect()
+    engine = db.get_bind()
+    with engine.begin() as conn:
+        ddl = str(CreateTable(SaidaDetail.__table__).compile(dialect=dialect))
+        ddl = ddl.replace("::text", "").replace("::integer", "").replace("::boolean", "")
+        ddl = "\n".join(linha for linha in ddl.splitlines() if "FOREIGN KEY" not in linha.upper())
+        ddl = re.sub(r"(\w+)\s+BIGINT NOT NULL", r"\1 INTEGER PRIMARY KEY", ddl, count=1)
+        ddl = re.sub(r",\s*PRIMARY KEY \([^)]+\)", "", ddl)
+        ddl = re.sub(r",(\s*)\)", r"\1)", ddl)
+        try:
+            conn.exec_driver_sql(ddl)
+        except Exception:
+            pass
+
+    a = _saida(db, "AS1")
+    b = _saida(db, "AS2")
+    _rota_ativa(db, 10, [int(a.id_saida), int(b.id_saida)])
+    db.add(
+        SaidaDetail(
+            id_saida=int(a.id_saida),
+            status=a.status,
+            id_entregador=10,
+            tentativa=1,
+        )
+    )
+    db.commit()
+
+    with patch("mobile_entregas_routes.registrar_log_leitura_critico"):
+        with patch("mobile_entregas_routes._garantir_cobranca_owner_saida"):
+            with patch("rota_carga_aviso_service.avisar_mudanca_carga_rota"):
+                out = assumir_entrega(int(a.id_saida), db, _staff_user(99))
+
+    assert out.get("staff") is True
     db.refresh(a)
-    assert a.motoboy_id == 11
-    assert a.status == "SAIU_PARA_ENTREGA"
-    itens = list(
-        db.scalars(
-            select(SaidaSessaoItem).where(SaidaSessaoItem.id_saida == int(a.id_saida))
-        ).all()
+    assert a.motoboy_id is None
+    assert pacote_em_rota_ativa(db, motoboy_id=10, id_saida=int(a.id_saida), sub_base="base-a") is None
+    detail = db.scalar(
+        select(SaidaDetail)
+        .where(SaidaDetail.id_saida == int(a.id_saida))
+        .order_by(SaidaDetail.id_detail.desc())
+        .limit(1)
     )
-    assert itens == []
-    mock_notif.assert_called()
+    assert detail is not None
+    assert int(detail.id_entregador or 0) == 0
 
 
 @patch("saida_transferencia_service._push_origem")
