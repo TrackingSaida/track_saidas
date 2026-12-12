@@ -392,6 +392,12 @@ def notificar_atribuicao_pacote(
     """Push padronizado: código/label + ação + autor (origem e/ou destino)."""
     try:
         from push_notification_service import send_to_motoboy
+        from motoboy_inbox_service import (
+            KIND_PACOTE_REMOVIDO,
+            KIND_PACOTES_ATRIBUIDOS,
+            REF_SAIDA,
+            registrar_item,
+        )
 
         label = codigo_label_saida(db, saida)
         quem = (autor or "Operação").strip() or "Operação"
@@ -400,13 +406,14 @@ def notificar_atribuicao_pacote(
         if motoboy_origem_id is not None and (
             motoboy_destino_id is None or int(motoboy_origem_id) != int(motoboy_destino_id)
         ):
+            body_rem = f"{label} removido da sua carga por {quem}"
             send_to_motoboy(
                 db,
                 motoboy_id=int(motoboy_origem_id),
                 sub_base=sub_base,
                 tipo="pacote_removido_carga",
                 title="Pacote removido da sua carga",
-                body=f"{label} removido da sua carga por {quem}",
+                body=body_rem,
                 data={
                     "tipo": "pacote_removido_carga",
                     "id_saida": sid,
@@ -416,14 +423,28 @@ def notificar_atribuicao_pacote(
                 },
                 chave_dedupe=f"pacote_removido_carga:{sid}:{motoboy_origem_id}:{sufixo}",
             )
+            registrar_item(
+                db,
+                motoboy_id=int(motoboy_origem_id),
+                sub_base=sub_base,
+                kind=KIND_PACOTE_REMOVIDO,
+                titulo="Pacote removido da sua carga",
+                mensagem=body_rem,
+                ref_tipo=REF_SAIDA,
+                ref_id=sid,
+                codigo=label,
+                id_saida=sid,
+                peer_nome=quem,
+            )
         if motoboy_destino_id is not None:
+            body_atr = f"{label} atribuído por {quem}"
             send_to_motoboy(
                 db,
                 motoboy_id=int(motoboy_destino_id),
                 sub_base=sub_base,
                 tipo="pacotes_atribuidos",
                 title="Pacote atribuído",
-                body=f"{label} atribuído por {quem}",
+                body=body_atr,
                 data={
                     "tipo": "pacotes_atribuidos",
                     "id_saida": sid,
@@ -432,6 +453,19 @@ def notificar_atribuicao_pacote(
                     "autor": quem,
                 },
                 chave_dedupe=f"pacotes_atribuidos:{sid}:{motoboy_destino_id}:{sufixo}",
+            )
+            registrar_item(
+                db,
+                motoboy_id=int(motoboy_destino_id),
+                sub_base=sub_base,
+                kind=KIND_PACOTES_ATRIBUIDOS,
+                titulo="Pacote atribuído",
+                mensagem=body_atr,
+                ref_tipo=REF_SAIDA,
+                ref_id=sid,
+                codigo=label,
+                id_saida=sid,
+                peer_nome=quem,
             )
     except Exception:
         logger.exception(
@@ -766,9 +800,56 @@ def aplicar_reatribuicao_apos_aceite(
         and transferencia.solicitante_motoboy_id is not None
         and int(motoboy_novo) == int(transferencia.solicitante_motoboy_id)
     )
+    origem_nome = _nome_motoboy(db, origem_id) or "O entregador"
+    destino_nome = _nome_motoboy(db, motoboy_novo) if motoboy_novo is not None else None
+
+    # Inbox: sempre registra aceite (mesmo se destino solicitou).
+    try:
+        from motoboy_inbox_service import (
+            KIND_TRANSFERENCIA_ACEITA,
+            REF_TRANSFERENCIA,
+            registrar_item,
+        )
+
+        tid = int(transferencia.id)
+        sid = int(saida.id_saida)
+        registrar_item(
+            db,
+            motoboy_id=origem_id,
+            sub_base=sub_base,
+            kind=KIND_TRANSFERENCIA_ACEITA,
+            titulo="Transferência aceita",
+            mensagem=(
+                f"{label} — você aceitou a transferência"
+                + (f" para {destino_nome}" if destino_nome else "")
+            ),
+            ref_tipo=REF_TRANSFERENCIA,
+            ref_id=tid,
+            codigo=label,
+            id_saida=sid,
+            peer_nome=destino_nome,
+        )
+        if motoboy_novo is not None:
+            registrar_item(
+                db,
+                motoboy_id=int(motoboy_novo),
+                sub_base=sub_base,
+                kind=KIND_TRANSFERENCIA_ACEITA,
+                titulo="Transferência aceita",
+                mensagem=f"{label} — {origem_nome} aceitou a transferência para você",
+                ref_tipo=REF_TRANSFERENCIA,
+                ref_id=tid,
+                codigo=label,
+                id_saida=sid,
+                peer_nome=origem_nome,
+            )
+    except Exception:
+        logger.exception("inbox_transferencia_aceita_failed id_saida=%s", saida.id_saida)
+
     try:
         from rota_carga_aviso_service import avisar_mudanca_carga_rota
 
+        # Push/digest de carga: evita duplicar se destino já recebe transferencia_resolvida.
         if not destino_foi_solicitante:
             avisar_mudanca_carga_rota(
                 db,
@@ -810,7 +891,6 @@ def aplicar_reatribuicao_apos_aceite(
                 dedupe_suffix=f"aceite:{transferencia.id}",
             )
 
-    origem_nome = _nome_motoboy(db, origem_id) or "O entregador"
     _push_resolucao(
         db,
         motoboy_id=transferencia.solicitante_motoboy_id,
@@ -918,6 +998,29 @@ def recusar_transferencia(
     )
     origem_nome = _nome_motoboy(db, int(row.motoboy_origem_id)) or "O entregador"
     label = codigo_label_saida(db, saida) if saida else str(row.id_saida)
+    try:
+        from motoboy_inbox_service import (
+            KIND_TRANSFERENCIA_RECUSADA,
+            REF_TRANSFERENCIA,
+            registrar_item,
+        )
+
+        if row.solicitante_motoboy_id is not None:
+            registrar_item(
+                db,
+                motoboy_id=int(row.solicitante_motoboy_id),
+                sub_base=sub_base,
+                kind=KIND_TRANSFERENCIA_RECUSADA,
+                titulo="Transferência recusada",
+                mensagem=f"{label} — {origem_nome} recusou a transferência",
+                ref_tipo=REF_TRANSFERENCIA,
+                ref_id=int(row.id),
+                codigo=label,
+                id_saida=int(row.id_saida),
+                peer_nome=origem_nome,
+            )
+    except Exception:
+        logger.exception("inbox_transferencia_recusada_failed id=%s", row.id)
     _push_resolucao(
         db,
         motoboy_id=row.solicitante_motoboy_id,
@@ -985,6 +1088,28 @@ def cancelar_transferencia(
     saida_cancel = db.get(Saida, int(row.id_saida))
     label_cancel = codigo_label_saida(db, saida_cancel) if saida_cancel else str(row.id_saida)
     autor_cancel = _nome_usuario(db, uid) or _nome_motoboy(db, mid) or "Operação"
+    try:
+        from motoboy_inbox_service import (
+            KIND_TRANSFERENCIA_CANCELADA,
+            REF_TRANSFERENCIA,
+            registrar_item,
+        )
+
+        registrar_item(
+            db,
+            motoboy_id=int(row.motoboy_origem_id),
+            sub_base=sub_base,
+            kind=KIND_TRANSFERENCIA_CANCELADA,
+            titulo="Transferência cancelada",
+            mensagem=f"{label_cancel} — {autor_cancel} cancelou a transferência",
+            ref_tipo=REF_TRANSFERENCIA,
+            ref_id=int(row.id),
+            codigo=label_cancel,
+            id_saida=int(row.id_saida),
+            peer_nome=autor_cancel,
+        )
+    except Exception:
+        logger.exception("inbox_transferencia_cancelada_failed id=%s", row.id)
     _push_resolucao(
         db,
         motoboy_id=int(row.motoboy_origem_id),

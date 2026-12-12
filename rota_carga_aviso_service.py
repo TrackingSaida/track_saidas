@@ -264,13 +264,18 @@ def avisar_pedido_saiu_da_rota(
             sub_base=sub_base,
             id_saida=id_saida,
             codigo=codigo_limpo,
-            sentido="saiu",
             peer_nome=destino_nome,
             peer_motoboy_id=motoboy_destino_id,
             ator_user_id=ator_user_id,
             ator_nome=ator_nome,
+            sentido="saiu",
         )
         from push_notification_service import enqueue_rota_carga_digest
+        from motoboy_inbox_service import (
+            KIND_ROTA_SAIU,
+            REF_SAIDA,
+            registrar_item,
+        )
 
         enqueue_rota_carga_digest(
             db,
@@ -280,6 +285,25 @@ def avisar_pedido_saiu_da_rota(
             codigo=codigo_limpo,
             peer_key=peer_key,
             peer_label=peer_label,
+        )
+        label = codigo_limpo or "pedido"
+        body = (
+            f"O pedido {label} foi para {destino_nome}"
+            if destino_nome
+            else f"O pedido {label} saiu da sua carga"
+        )
+        registrar_item(
+            db,
+            motoboy_id=int(motoboy_origem_id),
+            sub_base=sub_base,
+            kind=KIND_ROTA_SAIU,
+            titulo="Pedido saiu da carga",
+            mensagem=body,
+            ref_tipo=REF_SAIDA,
+            ref_id=int(id_saida) if id_saida is not None else None,
+            codigo=codigo_limpo,
+            id_saida=id_saida,
+            peer_nome=destino_nome,
         )
         return True
 
@@ -343,6 +367,11 @@ def avisar_pedido_entrou_na_rota(
             ator_nome=peer_label,
         )
         from push_notification_service import enqueue_rota_carga_digest
+        from motoboy_inbox_service import (
+            KIND_ROTA_ENTROU,
+            REF_SAIDA,
+            registrar_item,
+        )
 
         enqueue_rota_carga_digest(
             db,
@@ -352,6 +381,20 @@ def avisar_pedido_entrou_na_rota(
             codigo=codigo_limpo,
             peer_key=peer_key,
             peer_label=peer_label,
+        )
+        label = codigo_limpo or "pedido"
+        registrar_item(
+            db,
+            motoboy_id=int(motoboy_destino_id),
+            sub_base=sub_base,
+            kind=KIND_ROTA_ENTROU,
+            titulo="Pedido entrou na carga",
+            mensagem=f"{peer_label} adicionou o pedido {label} na sua carga",
+            ref_tipo=REF_SAIDA,
+            ref_id=int(id_saida) if id_saida is not None else None,
+            codigo=codigo_limpo,
+            id_saida=id_saida,
+            peer_nome=peer_label,
         )
         return True
 
