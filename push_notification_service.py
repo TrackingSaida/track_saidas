@@ -452,6 +452,7 @@ def enqueue_pacotes_atribuidos(
     sub_base: str,
     codigo: Optional[str] = None,
     delay_seconds: int = 60,
+    id_saida: Optional[int] = None,
 ) -> None:
     """Acumula atribuições no digest (upsert atômico — seguro em lote/paralelo)."""
     now = _now()
@@ -482,6 +483,30 @@ def enqueue_pacotes_atribuidos(
         )
     )
     db.execute(stmt)
+    try:
+        from motoboy_inbox_service import (
+            KIND_PACOTES_ATRIBUIDOS,
+            REF_SAIDA,
+            registrar_item,
+        )
+
+        label = (codigo or "").strip() or (
+            str(id_saida) if id_saida is not None else "pedido"
+        )
+        registrar_item(
+            db,
+            motoboy_id=int(motoboy_id),
+            sub_base=sub_base,
+            kind=KIND_PACOTES_ATRIBUIDOS,
+            titulo="Pacote atribuído",
+            mensagem=f"Pacote {label} foi atribuído a você",
+            ref_tipo=REF_SAIDA if id_saida is not None else None,
+            ref_id=int(id_saida) if id_saida is not None else None,
+            codigo=(codigo or "").strip() or None,
+            id_saida=id_saida,
+        )
+    except Exception:
+        logger.exception("inbox_pacotes_atribuidos_failed motoboy_id=%s", motoboy_id)
 
 
 def enqueue_rota_carga_digest(

@@ -1,5 +1,15 @@
 # Migrações
 
+## motoboy_inbox_itens.sql
+
+**Obrigatória antes** do deploy da inbox unificada em Avisos (comunicados, transferências,
+carga e atribuições). Sem ela a API responde **500** ao gravar ou listar o feed.
+Aditiva e idempotente.
+
+```bash
+psql "$DATABASE_URL" -f migrations/motoboy_inbox_itens.sql
+```
+
 ## motoboy_rota_carga_eventos.sql
 
 **Obrigatória antes** do deploy do aviso de pedidos que entram/saem da carga em entrega.
