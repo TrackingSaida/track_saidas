@@ -59,6 +59,7 @@ from models import (
     OwnerCobrancaItem,
     EntregadorFechamento,
     SaidaSessaoItem,
+    BasePreco,
 )
 from saida_sessao_service import (
     STATUS_AGUARDANDO_CONFIRMACAO,
@@ -109,7 +110,7 @@ from leitura_manual_auth import (
     ensure_manual_code_entry_allowed,
     raise_if_selecao_sem_registro,
 )
-from upload_storage_utils import extract_foto_keys, parse_foto_items
+from upload_storage_utils import extract_foto_keys, parse_foto_items, tem_foto_evento_apos
 from codigo_normalizer import (
     normalize_codigo,
     canonicalize_servico,
@@ -4120,40 +4121,173 @@ def marcar_ausente(
 
 
 # ============================================================
-# POST /mobile/entrega/{id}/devolver
+# Devolução sub_base → base coletada
 # ============================================================
 class DevolverBody(BaseModel):
-    observacao: Optional[str] = None
+    # Campo do body; no histórico vira observacao_ocorrencia.
+    observacao: Optional[str] = Field(default=None, max_length=500)
+    recebido_por: Optional[str] = Field(default=None, max_length=120)
+    base_coletada: Optional[str] = Field(default=None, max_length=120)
 
 
-@router.post("/entrega/{id_saida}/devolver")
-def marcar_devolver(
-    id_saida: int,
-    body: Optional[DevolverBody] = Body(None),
-    db: Session = Depends(get_db),
-    user: User = Depends(get_current_motoboy),
-    x_client_action_id: Optional[str] = Header(None, alias="X-Client-Action-Id"),
-):
-    """Devolve pacote à sub_base: exige foto prévia, marca CANCELADO. Só do motoboy logado."""
-    client_action_id = norm_client_action_id(x_client_action_id)
-    audit_entrega(
-        "marcar_devolver_attempt",
-        id_saida=id_saida,
-        user_id=user.id,
-        motoboy_id=user.motoboy_id,
-        client_action_id=client_action_id,
-    )
+class DevolucaoBuscaOut(BaseModel):
+    id_saida: int
+    codigo: Optional[str] = None
+    codigo_exibicao: Optional[str] = None
+    status: str
+    status_label: str
+    servico: Optional[str] = None
+    base: Optional[str] = None
+    cliente: Optional[str] = None
+    endereco: Optional[str] = None
+    endereco_formatado: Optional[str] = None
+    ja_cancelado: bool = False
 
-    owner = db.scalar(select(Owner).where(Owner.sub_base == user.sub_base))
+
+def _require_devolucao_habilitada(db: Session, sub_base: Optional[str]) -> Owner:
+    if not sub_base:
+        raise HTTPException(status_code=401, detail="Usuário inválido.")
+    owner = db.scalar(select(Owner).where(Owner.sub_base == sub_base))
     if not owner or not bool(getattr(owner, "devolucao_sub_base_habilitada", False)):
         raise HTTPException(
             status_code=403,
             detail="Devolução pelo app não está habilitada para esta base.",
         )
+    return owner
 
-    s = _get_saida_for_motoboy(db, id_saida, user.motoboy_id, user.sub_base)
+
+def _get_saida_for_devolucao(db: Session, id_saida: int, sub_base: str) -> Saida:
+    obj = db.get(Saida, id_saida)
+    if not obj or obj.sub_base != sub_base:
+        raise HTTPException(status_code=404, detail="Pacote não encontrado nesta base.")
+    return obj
+
+
+def _resolver_base_coletada_devolucao(
+    db: Session,
+    *,
+    saida: Saida,
+    sub_base: str,
+    base_coletada_body: Optional[str],
+) -> str:
+    base_pacote = (saida.base or "").strip()
+    if base_pacote:
+        return base_pacote
+    escolhida = (base_coletada_body or "").strip()
+    if not escolhida:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "BASE_COLETADA_OBRIGATORIA",
+                "message": "Selecione a base cadastrada que recebeu a devolução.",
+            },
+        )
+    row = db.scalar(
+        select(BasePreco).where(
+            BasePreco.sub_base == sub_base,
+            BasePreco.ativo.is_(True),
+            func.upper(func.trim(BasePreco.base)) == escolhida.upper(),
+        )
+    )
+    if row is None:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "BASE_COLETADA_INVALIDA",
+                "message": "Base selecionada não está ativa nesta operação.",
+            },
+        )
+    return (row.base or escolhida).strip()
+
+
+def _tem_evento_devolucao(db: Session, id_saida: int) -> bool:
+    return (
+        db.scalar(
+            select(SaidaHistorico.id).where(
+                SaidaHistorico.id_saida == id_saida,
+                SaidaHistorico.evento == "devolucao",
+            ).limit(1)
+        )
+        is not None
+    )
+
+
+def _ultimo_historico_ts(db: Session, id_saida: int):
+    return db.scalar(
+        select(func.max(SaidaHistorico.timestamp)).where(SaidaHistorico.id_saida == id_saida)
+    )
+
+
+def _tem_foto_devolucao_atual(detail: Optional[SaidaDetail], *, after_ts=None) -> bool:
+    items = parse_foto_items(detail.foto_url if detail else None)
+    return tem_foto_evento_apos(items, evento="devolucao", after_ts=after_ts)
+
+
+@router.get("/devolucao/buscar", response_model=DevolucaoBuscaOut)
+def buscar_pacote_devolucao(
+    codigo: str = Query(..., min_length=1),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_mobile_scan_user),
+):
+    """Localiza qualquer pacote da sub_base para devolução (config ligada)."""
+    sub_base = user.sub_base
+    _require_devolucao_habilitada(db, sub_base)
+    from saidas_routes import _buscar_saida_codigo_exato, _normalizar_codigo_busca_listar
+    from saida_operacional_pure import rotulo_situacao
+
+    codigo_norm = _normalizar_codigo_busca_listar(codigo)
+    if not codigo_norm:
+        raise HTTPException(status_code=422, detail="Informe um código válido.")
+    s = _buscar_saida_codigo_exato(db, sub_base, codigo_norm)
+    if s is None:
+        raise HTTPException(status_code=404, detail="Pacote não encontrado nesta base.")
+    detail = _get_detail_for_saida(db, s.id_saida)
     status_norm = normalizar_status_saida(s.status)
-    if _status_esta_finalizado(status_norm):
+    endereco = None
+    if detail and (detail.dest_rua or detail.dest_numero):
+        parts = [p for p in [detail.dest_rua, detail.dest_numero, detail.dest_complemento] if p]
+        endereco = ", ".join(parts) if parts else None
+    return DevolucaoBuscaOut(
+        id_saida=int(s.id_saida),
+        codigo=s.codigo,
+        codigo_exibicao=None,
+        status=status_norm,
+        status_label=rotulo_situacao(status_norm),
+        servico=s.servico,
+        base=(s.base or "").strip() or None,
+        cliente=(detail.dest_nome or "").strip() or None if detail else None,
+        endereco=endereco,
+        endereco_formatado=(detail.endereco_formatado or "").strip() or None if detail else None,
+        ja_cancelado=status_norm == STATUS_CANCELADO,
+    )
+
+
+@router.post("/entrega/{id_saida}/devolver")
+def marcar_devolver(
+    id_saida: int,
+    body: DevolverBody = Body(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_mobile_scan_user),
+    x_client_action_id: Optional[str] = Header(None, alias="X-Client-Action-Id"),
+):
+    """Devolve pacote da sub_base à base coletada. Qualquer status; cancela se ainda não estiver cancelado."""
+    client_action_id = norm_client_action_id(x_client_action_id)
+    audit_entrega(
+        "marcar_devolver_attempt",
+        id_saida=id_saida,
+        user_id=user.id,
+        motoboy_id=getattr(user, "motoboy_id", None),
+        client_action_id=client_action_id,
+    )
+
+    sub_base = user.sub_base
+    _require_devolucao_habilitada(db, sub_base)
+    s = _get_saida_for_devolucao(db, id_saida, sub_base)
+    status_norm = normalizar_status_saida(s.status)
+    ja_cancelado = status_norm == STATUS_CANCELADO
+
+    # Retry da outbox / segundo POST: já há ação devolucao → idempotente.
+    if _tem_evento_devolucao(db, id_saida):
         audit_entrega(
             "marcar_devolver_result",
             result="reject",
@@ -4164,24 +4298,27 @@ def marcar_devolver(
             status_atual=status_norm,
         )
         raise HTTPException(status_code=422, detail=_status_finalizado_detail(s, status_norm))
-    if status_norm not in (STATUS_SAIU_PARA_ENTREGA, STATUS_EM_ROTA, STATUS_AUSENTE):
-        audit_entrega(
-            "marcar_devolver_result",
-            result="reject",
-            code="STATUS_INVALIDO",
-            id_saida=id_saida,
-            user_id=user.id,
-            client_action_id=client_action_id,
-            status_atual=status_norm,
-        )
+
+    recebido_por = (body.recebido_por or "").strip()
+    if not recebido_por:
         raise HTTPException(
             status_code=422,
-            detail="Status atual não permite devolução à base.",
+            detail={
+                "code": "RECEBIDO_POR_OBRIGATORIO",
+                "message": "Informe o nome de quem recebeu a devolução.",
+            },
         )
 
+    base_destino = _resolver_base_coletada_devolucao(
+        db,
+        saida=s,
+        sub_base=sub_base,
+        base_coletada_body=body.base_coletada,
+    )
+
     detail = _get_detail_for_saida(db, id_saida)
-    foto_items = parse_foto_items(detail.foto_url if detail else None)
-    if not foto_items:
+    after_ts = _ultimo_historico_ts(db, id_saida)
+    if not _tem_foto_devolucao_atual(detail, after_ts=after_ts):
         audit_entrega(
             "marcar_devolver_result",
             result="reject",
@@ -4199,16 +4336,34 @@ def marcar_devolver(
         )
 
     status_anterior = status_norm
-    s.status = STATUS_CANCELADO
-    itens = db.scalars(
-        select(OwnerCobrancaItem).where(OwnerCobrancaItem.id_saida == id_saida)
-    ).all()
-    for item in itens:
-        item.cancelado = True
+    status_novo = STATUS_CANCELADO
+    if not ja_cancelado:
+        motoboy_anterior = s.motoboy_id
+        s.status = STATUS_CANCELADO
+        itens = db.scalars(
+            select(OwnerCobrancaItem).where(OwnerCobrancaItem.id_saida == id_saida)
+        ).all()
+        for item in itens:
+            item.cancelado = True
+        from saida_transferencia_service import obsolecer_pendencias_da_saida
 
-    sub_base_nome = (owner.sub_base or user.sub_base or "").strip() or "base"
-    obs = ((body.observacao if body else None) or "").strip() or None
-    payload_data: Dict[str, Any] = {"sub_base_nome": sub_base_nome}
+        obsolecer_pendencias_da_saida(
+            db, id_saida=id_saida, user_id=getattr(user, "id", None)
+        )
+        encerrar_item_da_operacao_anterior(
+            db,
+            sub_base=sub_base,
+            motoboy_id=motoboy_anterior,
+            id_saida=id_saida,
+            motivo="CANCELADO",
+            user_id=getattr(user, "id", None),
+        )
+
+    obs = (body.observacao or "").strip() or None
+    payload_data: Dict[str, Any] = {
+        "base_coletada": base_destino,
+        "recebido_por": recebido_por,
+    }
     if obs:
         payload_data["observacao_ocorrencia"] = obs
 
@@ -4217,7 +4372,7 @@ def marcar_devolver(
             id_saida=id_saida,
             evento="devolucao",
             status_anterior=status_anterior,
-            status_novo=STATUS_CANCELADO,
+            status_novo=status_novo,
             user_id=user.id,
             payload=json.dumps(payload_data, ensure_ascii=False),
         )
@@ -4229,12 +4384,13 @@ def marcar_devolver(
         result="ok",
         id_saida=id_saida,
         user_id=user.id,
-        motoboy_id=user.motoboy_id,
+        motoboy_id=getattr(user, "motoboy_id", None),
         client_action_id=client_action_id,
         status_anterior=status_anterior,
-        status_novo=STATUS_CANCELADO,
+        status_novo=status_novo,
+        ja_cancelado=ja_cancelado,
     )
-    return _marcacao_response(db, s, motoboy_id=user.motoboy_id)
+    return _marcacao_response(db, s, motoboy_id=getattr(user, "motoboy_id", None))
 
 
 # ============================================================

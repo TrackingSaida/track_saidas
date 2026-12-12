@@ -75,7 +75,7 @@ ROTULOS_ACAO = {
     "nova_tentativa": "Liberou nova tentativa",
     "liberacao_ausencias": "Nova tentativa liberada pela operação",
     "cancelado": "Registrou cancelamento",
-    "devolucao": "Devolvido à base",
+    "devolucao": "Devolvido à base coletada",
     "encerrado_sistema": "Encerrado pelo sistema",
     "rota_cancelada": "Rota cancelada",
     "desatribuido": "Desatribuiu pedido",

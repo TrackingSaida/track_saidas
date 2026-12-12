@@ -1,3 +1,5 @@
+from datetime import datetime, timezone, timedelta
+
 from upload_storage_utils import (
     MAX_FOTOS_POR_EVENTO_TENTATIVA,
     build_foto_item,
@@ -6,6 +8,7 @@ from upload_storage_utils import (
     find_foto_item,
     parse_foto_items,
     serialize_foto_items,
+    tem_foto_evento_apos,
 )
 
 
@@ -30,3 +33,32 @@ def test_parse_typed_objects_and_idempotency_lookup():
     assert count_fotos_for_evento_tentativa(items, "ausente", 1) == 1
     assert count_fotos_for_evento_tentativa(items, "entregue", 2) == 1
     assert MAX_FOTOS_POR_EVENTO_TENTATIVA == 3
+
+
+def test_build_foto_item_preserva_devolucao_e_lancar_avulso():
+    assert build_foto_item(key="saida/1/devolucao/a.jpg", evento="devolucao", tentativa=1)["evento"] == "devolucao"
+    assert (
+        build_foto_item(key="saida/1/lancar_avulso/a.jpg", evento="lancar_avulso", tentativa=1)["evento"]
+        == "lancar_avulso"
+    )
+    assert build_foto_item(key="saida/1/x/a.jpg", evento="desconhecido", tentativa=1)["evento"] == "legacy"
+
+
+def test_tem_foto_evento_apos_exige_created_at_posterior():
+    base = datetime(2026, 3, 11, 12, 0, 0, tzinfo=timezone.utc)
+    antiga = build_foto_item(
+        key="saida/1/devolucao/old.jpg",
+        evento="devolucao",
+        tentativa=1,
+        created_at=(base - timedelta(hours=1)).isoformat(),
+    )
+    nova = build_foto_item(
+        key="saida/1/devolucao/new.jpg",
+        evento="devolucao",
+        tentativa=1,
+        created_at=(base + timedelta(minutes=5)).isoformat(),
+    )
+    assert tem_foto_evento_apos([antiga], evento="devolucao", after_ts=None) is True
+    assert tem_foto_evento_apos([antiga], evento="devolucao", after_ts=base) is False
+    assert tem_foto_evento_apos([antiga, nova], evento="devolucao", after_ts=base) is True
+    assert tem_foto_evento_apos([nova], evento="entregue", after_ts=base) is False
