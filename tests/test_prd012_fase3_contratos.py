@@ -407,9 +407,12 @@ def test_isolamento_de_sessao_aberta_e_conferencia():
     )
     vista = recuperar_sessao_aberta_staff(db, sub_base="base-a", motoboy_id=10)
     assert vista["sessao_id"] == int(minha.id)
+    assert vista["total_dia"] >= 1
+    assert "shopee_dia" in vista and "ml_dia" in vista and "avulso_dia" in vista
     via_alias = recuperar_sessao_aberta_por_query(10, db, _staff())
     assert via_alias.sessao_id == int(minha.id)
     assert via_alias.sessao_total == 1
+    assert via_alias.total_dia >= 1
     with pytest.raises(HTTPException) as outro_motoboy_de_outra_base:
         recuperar_sessao_aberta_staff(db, sub_base="base-a", motoboy_id=20)
     assert outro_motoboy_de_outra_base.value.status_code == 404
