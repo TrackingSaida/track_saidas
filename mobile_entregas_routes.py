@@ -255,7 +255,7 @@ class EntregueBody(BaseModel):
 
 
 class FinalizarLoteBody(BaseModel):
-    ids: List[int] = Field(min_length=1, max_length=50)
+    ids: List[int] = Field(min_length=1, max_length=100)
     acao: Literal["entregue", "ausente"]
     motivo_id: Optional[int] = None
     observacao: Optional[str] = None
