@@ -1189,14 +1189,14 @@ def _scan_item_leve(
     detail: Optional[SaidaDetail] = None,
     *,
     db: Optional[Session] = None,
+    campos_cache: Optional[Dict[tuple, List[str]]] = None,
 ) -> dict:
-    """Resposta de scan sem queries extras de campos obrigatórios / bloqueio.
-
-    O app usa id_saida/codigo/servico/status no bip; campos obrigatórios e
-    endereço completo são rehidratados em loadDeliveries / getEntrega.
-    """
-    _ = db  # API compatível; hot path não consulta DB aqui.
-    return _saida_to_item(saida, detail, db=None, campos_cache={})
+    """Resposta de scan: inclui campos obrigatórios via cache da sub_base (sem N+1)."""
+    cache = campos_cache
+    if cache is None and db is not None:
+        sb = (getattr(saida, "sub_base", None) or "").strip()
+        cache = build_campos_cache_for_sub_base(db, sub_base=sb) if sb else {}
+    return _saida_to_item(saida, detail, db=None, campos_cache=cache if cache is not None else {})
 
 
 def _payload_nova_saida_mesmo_entregador(
@@ -4744,6 +4744,7 @@ def scan_codigo(
     if not sub_base:
         raise HTTPException(status_code=403, detail="Sub-base não definida.")
     owner_valor = _owner_valor_por_sub_base(db, user, sub_base)
+    campos_cache = build_campos_cache_for_sub_base(db, sub_base=sub_base)
 
     origem = ensure_manual_code_entry_allowed(db, user, origem=getattr(body, "origem", None))
     strict_qr = origem == "camera"
@@ -4870,7 +4871,7 @@ def scan_codigo(
                     "ok": True,
                     "conflito": False,
                     "ja_existia": False,
-                    "entrega": _scan_item_leve(nova),
+                    "entrega": _scan_item_leve(nova, campos_cache=campos_cache),
                     **_scan_session_payload(sessao, ativo=fluxo_sessao, db=db),
                 },
                 qr_result,
@@ -5023,7 +5024,7 @@ def scan_codigo(
                         "ok": True,
                         "conflito": False,
                         "ja_existia": True,
-                        "entrega": _scan_item_leve(saida),
+                        "entrega": _scan_item_leve(saida, campos_cache=campos_cache),
                     },
                     qr_result,
                 )
@@ -5036,7 +5037,7 @@ def scan_codigo(
                     "ok": True,
                     "conflito": False,
                     "ja_existia": True,
-                    "entrega": _scan_item_leve(saida),
+                    "entrega": _scan_item_leve(saida, campos_cache=campos_cache),
                 },
                 qr_result,
             )
@@ -5088,7 +5089,7 @@ def scan_codigo(
                         "ok": True,
                         "conflito": False,
                         "ja_existia": True,
-                        "entrega": _scan_item_leve(saida),
+                        "entrega": _scan_item_leve(saida, campos_cache=campos_cache),
                         **_scan_session_payload(sessao, ativo=fluxo_sessao, db=db),
                     },
                     qr_result,
@@ -5110,7 +5111,7 @@ def scan_codigo(
                     "ok": True,
                     "conflito": False,
                     "ja_existia": True,
-                    "entrega": _scan_item_leve(saida),
+                    "entrega": _scan_item_leve(saida, campos_cache=campos_cache),
                     **_scan_session_payload(sessao, ativo=fluxo_sessao, db=db),
                 },
                 qr_result,
@@ -5170,7 +5171,7 @@ def scan_codigo(
                         "ok": True,
                         "conflito": False,
                         "ja_existia": True,
-                        "entrega": _scan_item_leve(saida),
+                        "entrega": _scan_item_leve(saida, campos_cache=campos_cache),
                         **_scan_session_payload(sessao, ativo=fluxo_sessao, db=db),
                     },
                     qr_result,
@@ -5298,7 +5299,7 @@ def scan_codigo(
     )
     db.commit()
     # Sem refresh/detail extra: dados já estão no objeto; campos obrigatórios
-    # voltam no loadDeliveries ao sair do scanner.
+    # vêm do cache da sub_base em _scan_item_leve.
     houve_atribuicao_ou_progresso = bool(
         motoboy_id is not None
         and (
@@ -5311,7 +5312,7 @@ def scan_codigo(
             "ok": True,
             "conflito": False,
             "ja_existia": not houve_atribuicao_ou_progresso,
-            "entrega": _scan_item_leve(saida, detail_resp),
+            "entrega": _scan_item_leve(saida, detail_resp, campos_cache=campos_cache),
             **_scan_session_payload(sessao, ativo=fluxo_sessao, db=db),
         },
         qr_result_scan,
