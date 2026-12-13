@@ -577,26 +577,43 @@ def test_staff_com_motoboy_id_residual_sem_gate(mock_res, mock_orig):
 @patch("saida_transferencia_service.notificar_atribuicao_pacote")
 @patch("saida_transferencia_service._push_origem")
 @patch("saida_transferencia_service._push_resolucao")
-def test_assumir_staff_limpa_motoboy_e_rota(mock_res, mock_orig, mock_notif):
-    """Staff assume: motoboy_id None, fora da rota, id_entregador=0 (crédito B)."""
-    from models import SaidaDetail
+def test_assumir_staff_credita_operacional_e_sai_rota(mock_res, mock_orig, mock_notif):
+    """Staff assume: reatribui ao Motoboy operacional e remove da rota do origem."""
+    from models import MotoboySubBase, SaidaDetail
+    from motoboy_operacional_service import ensure_motoboy_operacional
 
     db = _sqlite()
     _base(db)
-    # SaidaDetail pode não estar no schema mínimo; cria via DDL se preciso
     dialect = sqlite.dialect()
     engine = db.get_bind()
     with engine.begin() as conn:
-        ddl = str(CreateTable(SaidaDetail.__table__).compile(dialect=dialect))
-        ddl = ddl.replace("::text", "").replace("::integer", "").replace("::boolean", "")
-        ddl = "\n".join(linha for linha in ddl.splitlines() if "FOREIGN KEY" not in linha.upper())
-        ddl = re.sub(r"(\w+)\s+BIGINT NOT NULL", r"\1 INTEGER PRIMARY KEY", ddl, count=1)
-        ddl = re.sub(r",\s*PRIMARY KEY \([^)]+\)", "", ddl)
-        ddl = re.sub(r",(\s*)\)", r"\1)", ddl)
-        try:
-            conn.exec_driver_sql(ddl)
-        except Exception:
-            pass
+        for table in (SaidaDetail.__table__, MotoboySubBase.__table__):
+            ddl = str(CreateTable(table).compile(dialect=dialect))
+            ddl = ddl.replace("::text", "").replace("::integer", "").replace("::boolean", "")
+            ddl = "\n".join(linha for linha in ddl.splitlines() if "FOREIGN KEY" not in linha.upper())
+            ddl = re.sub(r"(\w+)\s+BIGINT NOT NULL", r"\1 INTEGER PRIMARY KEY", ddl, count=1)
+            ddl = re.sub(r",\s*PRIMARY KEY \([^)]+\)", "", ddl)
+            ddl = re.sub(r",(\s*)\)", r"\1)", ddl)
+            try:
+                conn.exec_driver_sql(ddl)
+            except Exception:
+                pass
+
+    staff_user_row = User(
+        id=99,
+        password_hash="x",
+        username="admin",
+        contato="11988888888",
+        status=True,
+        role=1,
+        sub_base="base-a",
+        must_change_password=False,
+    )
+    db.add(staff_user_row)
+    db.flush()
+    mb_op = ensure_motoboy_operacional(db, user=staff_user_row, sub_base="base-a")
+    db.commit()
+    operacional_id = int(mb_op.id_motoboy)
 
     a = _saida(db, "AS1")
     b = _saida(db, "AS2")
@@ -614,11 +631,18 @@ def test_assumir_staff_limpa_motoboy_e_rota(mock_res, mock_orig, mock_notif):
     with patch("mobile_entregas_routes.registrar_log_leitura_critico"):
         with patch("mobile_entregas_routes._garantir_cobranca_owner_saida"):
             with patch("rota_carga_aviso_service.avisar_mudanca_carga_rota"):
-                out = assumir_entrega(int(a.id_saida), db, _staff_user(99))
+                with patch("saida_transferencia_service.notificar_atribuicao_pacote"):
+                    with patch("saida_transferencia_service.obsolecer_pendencias_da_saida"):
+                        out = assumir_entrega(
+                            int(a.id_saida),
+                            db,
+                            _staff_user(99, motoboy_id=operacional_id),
+                        )
 
     assert out.get("staff") is True
+    assert int(out.get("motoboy_id")) == operacional_id
     db.refresh(a)
-    assert a.motoboy_id is None
+    assert int(a.motoboy_id) == operacional_id
     assert pacote_em_rota_ativa(db, motoboy_id=10, id_saida=int(a.id_saida), sub_base="base-a") is None
     detail = db.scalar(
         select(SaidaDetail)
@@ -627,7 +651,7 @@ def test_assumir_staff_limpa_motoboy_e_rota(mock_res, mock_orig, mock_notif):
         .limit(1)
     )
     assert detail is not None
-    assert int(detail.id_entregador or 0) == 0
+    assert int(detail.id_entregador or 0) == operacional_id
 
 
 @patch("saida_transferencia_service._push_origem")

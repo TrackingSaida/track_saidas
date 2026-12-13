@@ -56,6 +56,20 @@ def _require_admin_caller(current_user: User) -> None:
         raise HTTPException(403, "Acesso negado.")
 
 
+def _require_staff_operacao_caller(current_user: User) -> None:
+    """Root/admin/operador podem garantir Motoboy operacional de staff."""
+    if getattr(current_user, "role", None) not in (0, 1, 2):
+        raise HTTPException(403, "Acesso negado.")
+
+
+def _is_staff_operacional_role(role: Optional[int]) -> bool:
+    try:
+        role_int = int(role if role is not None else -1)
+    except (TypeError, ValueError):
+        return False
+    return role_int in (0, 1, 2)
+
+
 def _require_assignable_role(role: Optional[int]) -> int:
     try:
         role_int = int(role) if role is not None else 2
@@ -192,6 +206,13 @@ class AdminUserUpdate(BaseModel):
     avulso_exige_foto: Optional[bool] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class MotoboyOperacionalEnsureOut(BaseModel):
+    ok: bool = True
+    created: bool
+    motoboy_id: int
+    sub_base: str
 
 
 class MotoboyPermissoesLoteIn(BaseModel):
@@ -1306,6 +1327,48 @@ def admin_reset_password(
     db.commit()
 
     return {"ok": True, "message": "Senha redefinida para a senha padrão."}
+
+
+# ============================================================
+# POST /users/{id}/motoboy-operacional/ensure
+# ============================================================
+
+@router.post("/{user_id}/motoboy-operacional/ensure", response_model=MotoboyOperacionalEnsureOut)
+def admin_ensure_motoboy_operacional(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Garante Motoboy operacional vinculado a usuário staff (roles 0–2) da mesma sub_base."""
+    from motoboy_operacional_service import ensure_motoboy_operacional_with_meta
+
+    _require_staff_operacao_caller(current_user)
+
+    user = db.scalars(
+        select(User).where(User.id == user_id)
+    ).first()
+    if not user:
+        raise HTTPException(404, "Usuário não encontrado")
+
+    if user.sub_base != current_user.sub_base:
+        raise HTTPException(403, "Acesso negado.")
+
+    _deny_non_root_managing_root(current_user, getattr(user, "role", None))
+
+    if not _is_staff_operacional_role(getattr(user, "role", None)):
+        raise HTTPException(
+            422,
+            "Motoboy operacional aplica-se apenas a root, administrador ou operador.",
+        )
+
+    sub_base = (getattr(user, "sub_base", None) or "").strip()
+    if not sub_base:
+        raise HTTPException(403, "Sub-base não definida.")
+
+    meta = ensure_motoboy_operacional_with_meta(db, user=user, sub_base=sub_base)
+    db.commit()
+
+    return MotoboyOperacionalEnsureOut(**meta)
 
 
 # ============================================================
