@@ -57,6 +57,8 @@ def test_validar_admin_caminho_feliz():
         "A6": [{"id": "facilidade"}, {"id": "gestao"}],
         "A7": [{"id": "nenhuma"}],
         "A9": [{"id": "nada"}],
+        "A18": {"id": "nao"},
+        "A21": {"id": "web"},
         "A10": [{"id": "ios"}, {"id": "assistente_wa"}, {"id": "roteirizacao"}],
         "A11": {"id": "quase_nunca"},
         "A15": "",
@@ -82,6 +84,10 @@ def test_validar_admin_whatsapp_condicional():
         "A7": [{"id": "fechamento"}, {"id": "outra", "texto": " demora no fechamento "}],
         "A8": {"id": "quase_todo_dia"},
         "A9": [{"id": "planilha"}, {"id": "whatsapp"}],
+        "A18": {"id": "sim"},
+        "A19": [{"id": "complicado"}, {"id": "caro"}],
+        "A20": [{"id": "relatorios"}, {"id": "outra", "texto": " dashboard claro "}],
+        "A21": {"id": "ambos"},
         "A10": [{"id": "fechamento_auto"}],
         "A11": {"id": "varias_dia"},
         "A12": {"id": "mais_1h"},
@@ -95,6 +101,8 @@ def test_validar_admin_whatsapp_condicional():
     assert limpo["A2_faixa"] == "detrator"
     assert limpo["A17"] == "11999998888"
     assert limpo["A7"][1]["texto"] == "demora no fechamento"
+    assert limpo["A18"]["id"] == "sim"
+    assert limpo["A20"][1]["texto"] == "dashboard claro"
 
 
 def test_validar_outra_sem_texto():
@@ -106,6 +114,8 @@ def test_validar_outra_sem_texto():
         "A6": [{"id": "suporte"}],
         "A7": [{"id": "outra"}],
         "A9": [{"id": "nada"}],
+        "A18": {"id": "nao"},
+        "A21": {"id": "web"},
         "A10": [{"id": "ios"}],
         "A11": {"id": "quase_nunca"},
         "A16": {"id": "agora_nao"},
@@ -155,3 +165,52 @@ def test_validar_exclusiva_com_outra():
     }
     limpo, erro = validar_respostas("motoboy", respostas)
     assert erro is not None
+
+
+def test_validar_admin_outros_sistemas_exige_followups():
+    respostas = {
+        "A1": {"id": "cuido_operacao"},
+        "A2": 9,
+        "A4": {"id": "satisfeito"},
+        "A5": {"id": "facil"},
+        "A6": [{"id": "facilidade"}],
+        "A7": [{"id": "nenhuma"}],
+        "A9": [{"id": "nada"}],
+        "A18": {"id": "sim"},
+        "A21": {"id": "app"},
+        "A10": [{"id": "fechamento_auto"}],
+        "A11": {"id": "quase_nunca"},
+        "A16": {"id": "agora_nao"},
+    }
+    limpo, erro = validar_respostas("admin", respostas)
+    assert erro is not None
+    assert "A19" in erro or "A20" in erro
+
+
+def test_payload_versao_1_1_0():
+    data = payload_publico("admin")
+    assert data["campanha"]["versao"] == "1.1.0"
+    if data["status"] != "aberta":
+        return
+    ids = {
+        q["id"]
+        for passo in data["questionario"]["passos"]
+        for q in passo["perguntas"]
+    }
+    assert {"A18", "A19", "A20", "A21"}.issubset(ids)
+    a10 = next(
+        q
+        for passo in data["questionario"]["passos"]
+        for q in passo["perguntas"]
+        if q["id"] == "A10"
+    )
+    fechamento = next(o for o in a10["opcoes"] if o["id"] == "fechamento_auto")
+    assert "fechamento" in fechamento["label"].lower()
+    assert "cobrança" in fechamento["label"].lower() or "cobranca" in fechamento["label"].lower()
+    m10 = next(
+        q
+        for passo in payload_publico("motoboy")["questionario"]["passos"]
+        for q in passo["perguntas"]
+        if q["id"] == "M10"
+    )
+    assert any(o["id"] == "baixa_plataforma" for o in m10["opcoes"])

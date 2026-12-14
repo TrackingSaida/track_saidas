@@ -285,10 +285,16 @@ def get_pesquisa_resumo(
                 "A7": _ranking_ids(lista, "A7"),
                 "A9": _ranking_ids(lista, "A9"),
                 "A10": _ranking_ids(lista, "A10"),
+                "A19": _ranking_ids(lista, "A19"),
+                "A20": _ranking_ids(lista, "A20"),
                 "M6": _ranking_ids(lista, "M6"),
                 "M9": _ranking_ids(lista, "M9"),
                 "M10": _ranking_ids(lista, "M10"),
                 "M11": _ranking_ids(lista, "M11"),
+            },
+            "outros_sistemas": {
+                "A18": _contagem_unica(lista, "A18"),
+                "A21": _contagem_unica(lista, "A21"),
             },
             "whatsapp": {
                 "A11": _contagem_unica(lista, "A11"),
@@ -359,7 +365,7 @@ def get_pesquisa_textos(
     limit = max(1, min(limit, 500))
     campos = {
         "A3", "A15", "M5", "M12",
-        "A7_outra", "A9_outra", "M9_outra", "M10_outro",
+        "A7_outra", "A9_outra", "A19_outra", "A20_outra", "M9_outra", "M10_outro",
     }
     if campo and campo not in campos and not campo.endswith("_outra") and not campo.endswith("_outro"):
         # permite campos conhecidos + textos de "outra"
@@ -377,7 +383,7 @@ def get_pesquisa_textos(
         for key in ("A3", "A15", "M5", "M12"):
             if key in resp and isinstance(resp[key], str) and resp[key].strip():
                 candidatos.append({"campo": key, "texto": resp[key]})
-        for key in ("A7", "A9", "A13", "A14", "M3", "M9", "M10"):
+        for key in ("A7", "A9", "A13", "A14", "A19", "A20", "M3", "M9", "M10"):
             valor = resp.get(key)
             if isinstance(valor, list):
                 for item in valor:
