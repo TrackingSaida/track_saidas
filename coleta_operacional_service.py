@@ -511,6 +511,8 @@ def agregar_leitura(
     participante.versao += 1
     participante.atualizado_em = datetime.now()
     participante.atualizado_por_user_id = current_user.id
+    # Evita coleção stale: participante novo precisa entrar no cálculo do status.
+    _recarregar_participantes(db, execucao)
     atualizar_status_execucao(execucao)
     coleta.execucao_id = execucao.id_execucao
     coleta.participante_id = participante.id_participante

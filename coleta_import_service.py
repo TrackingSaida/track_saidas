@@ -26,12 +26,13 @@ from avulso_campos_service import (
 from codigo_normalizer import canonicalize_servico, normalize_codigo
 from coleta_import_address import EnderecoSeparado, separar_endereco
 from coleta_leituras_service import obter_totais_por_nome_base
-from coleta_operacional_service import agregar_leitura, exigir_modo
+from coleta_operacional_service import agregar_leitura, exigir_modo, resolver_base
 from geocode_utils import geocode_address_strict
 from models import (
     AvulsoCampoConfig,
     BasePreco,
     Coleta,
+    ColetaExecucao,
     Owner,
     OwnerCobrancaItem,
     Saida,
@@ -644,6 +645,22 @@ def confirmar_importacao(
         totais = obter_totais_por_nome_base(
             db, sub_base=sub_base, base_nome=base, data_operacao=data_operacao
         )
+        status_existente = "pendente"
+        id_exec_existente = None
+        try:
+            base_ref = resolver_base(db, sub_base, nome=base)
+            exec_existente = db.scalar(
+                select(ColetaExecucao).where(
+                    ColetaExecucao.sub_base == sub_base,
+                    ColetaExecucao.base_id == int(base_ref.id_base),
+                    ColetaExecucao.data_operacao == data_operacao,
+                )
+            )
+            if exec_existente is not None:
+                status_existente = (exec_existente.status or "pendente").strip() or "pendente"
+                id_exec_existente = int(exec_existente.id_execucao)
+        except Exception:
+            pass
         return {
             "inseridos": 0,
             "adotados": 0,
@@ -651,6 +668,8 @@ def confirmar_importacao(
             "erros": classified["total_erro"],
             "contagem": count,
             "totais": totais,
+            "status_base": status_existente,
+            "id_execucao": id_exec_existente,
             "id_saidas": [],
             "geocode_pendentes": [],
             "resumo_preview": {
@@ -802,7 +821,7 @@ def confirmar_importacao(
         + count["avulso"] * p_avulso
     ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
-    agregar_leitura(
+    participante = agregar_leitura(
         db,
         current_user=current_user,
         coleta=coleta,
@@ -815,6 +834,18 @@ def confirmar_importacao(
     totais = obter_totais_por_nome_base(
         db, sub_base=sub_base, base_nome=base, data_operacao=data_operacao
     )
+    # Status operacional da base no seletor (ColetaExecucao).
+    id_execucao = int(
+        getattr(coleta, "execucao_id", None)
+        or getattr(participante, "execucao_id", None)
+        or 0
+    ) or None
+    status_base = "coletado"
+    if id_execucao:
+        execucao = db.get(ColetaExecucao, id_execucao)
+        if execucao is not None:
+            status_base = (execucao.status or "coletado").strip() or "coletado"
+
     return {
         "inseridos": created,
         "adotados": adopted,
@@ -822,6 +853,8 @@ def confirmar_importacao(
         "erros": classified["total_erro"],
         "contagem": count,
         "totais": totais,
+        "status_base": status_base,
+        "id_execucao": id_execucao,
         "id_coleta": int(coleta.id_coleta),
         "id_saidas": id_saidas,
         "geocode_pendentes": geocode_ids,
