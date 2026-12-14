@@ -10,14 +10,14 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 CAMPANHA_CODIGO = "rotevo-satisfacao-2026"
-QUESTIONARIO_VERSAO = "1.0.0"
+QUESTIONARIO_VERSAO = "1.1.0"
 
 # Vigência da campanha (UTC naive, alinhado às colunas TIMESTAMP sem tz).
 CAMPANHA_INICIO = datetime(2026, 11, 29, 0, 0, 0)
 CAMPANHA_FIM = datetime(2027, 6, 30, 23, 59, 59)
 CAMPANHA_ATIVA = True
 
-TEMPO_ESTIMADO_MIN = 4
+TEMPO_ESTIMADO_MIN = 5
 ENVIOS_POR_HORA_POR_IP = 8
 
 PERFIS = frozenset({"admin", "motoboy"})
@@ -241,10 +241,81 @@ QUESTIONARIO_ADMIN: dict[str, Any] = {
                     opcoes=[
                         _opt("planilha", "Planilha"),
                         _opt("whatsapp", "WhatsApp"),
-                        _opt("outro_sistema", "Outro sistema"),
+                        _opt("outro_sistema", "Outro sistema de gestão"),
                         _opt("papel", "Papel ou caderno"),
                         _opt("nada", "Nada disso, fica no ROTEVO", exclusiva=True),
                         _opt("outra", "Outra", abre_texto=True),
+                    ],
+                ),
+                _pergunta(
+                    "A18",
+                    "unica",
+                    "Já usou outro sistema de gestão de entregas (além do ROTEVO)?",
+                    ajuda=(
+                        "Não considere Shopee, Mercado Livre/Flex nem apps usados "
+                        "só para dar baixa na plataforma."
+                    ),
+                    opcoes=[
+                        _opt("sim", "Sim"),
+                        _opt("nao", "Não"),
+                        _opt("prefiro_nao", "Prefiro não dizer"),
+                    ],
+                ),
+                _pergunta(
+                    "A19",
+                    "multipla",
+                    "O que te fez parar (ou quase parar) de usar esse outro sistema? Escolha até 3.",
+                    max_selecoes=3,
+                    quando={"pergunta": "A18", "igual": "sim"},
+                    opcoes=[
+                        _opt("complicado", "Era complicado de usar"),
+                        _opt("instavel", "Travava ou falhava"),
+                        _opt("caro", "Ficou caro"),
+                        _opt("suporte_fraco", "Suporte fraco"),
+                        _opt("faltava_gestao", "Faltava gestão da operação"),
+                        _opt("faltava_entregador", "App do entregador fraco"),
+                        _opt("integracao", "Integração fraca com marketplaces"),
+                        _opt("confianca", "Não confiei nas informações"),
+                        _opt("mudou_operacao", "A operação mudou e não cabia mais"),
+                        _opt("nenhuma", "Nenhuma dessas", exclusiva=True),
+                        _opt("outra", "Outra", abre_texto=True),
+                    ],
+                ),
+                _pergunta(
+                    "A20",
+                    "multipla",
+                    "O que você gostava ou sentia falta nesse outro sistema? Escolha até 3.",
+                    max_selecoes=3,
+                    quando={"pergunta": "A18", "igual": "sim"},
+                    opcoes=[
+                        _opt("simplicidade", "Simplicidade"),
+                        _opt("velocidade", "Velocidade no dia a dia"),
+                        _opt("relatorios", "Relatórios"),
+                        _opt("financeiro", "Financeiro e cobrança"),
+                        _opt("roteirizacao", "Roteirização"),
+                        _opt("app_entregador", "App do entregador"),
+                        _opt("integracoes", "Integrações"),
+                        _opt("suporte", "Suporte"),
+                        _opt("preco", "Preço"),
+                        _opt("nenhuma", "Nada em especial", exclusiva=True),
+                        _opt("outra", "Outra", abre_texto=True),
+                    ],
+                ),
+            ],
+        },
+        {
+            "id": "onde_opera",
+            "titulo": "Onde você opera",
+            "perguntas": [
+                _pergunta(
+                    "A21",
+                    "unica",
+                    "Para cadastros e configurações, você prefere:",
+                    opcoes=[
+                        _opt("web", "Preferencialmente no computador (web)"),
+                        _opt("app", "Preferencialmente no celular (app)"),
+                        _opt("ambos", "Tanto faz / uso os dois"),
+                        _opt("quase_nao", "Quase não faço isso"),
                     ],
                 ),
             ],
@@ -268,7 +339,11 @@ QUESTIONARIO_ADMIN: dict[str, Any] = {
                         _opt("alerta_atraso", "Aviso de pedido atrasado ou parado", tag="melhoria"),
                         _opt("integracoes", "Integrações além de Mercado Livre e Shopee", tag="melhoria"),
                         _opt("relatorios_custom", "Relatórios do meu jeito", tag="melhoria"),
-                        _opt("fechamento_auto", "Fechamento e financeiro mais automáticos", tag="melhoria"),
+                        _opt(
+                            "fechamento_auto",
+                            "Gerar fechamento e cobrança de forma mais automática",
+                            tag="melhoria",
+                        ),
                         _opt("devolucao", "Devolução e ocorrência mais simples", tag="melhoria"),
                         _opt("portal_seller", "Portal do seller melhor", tag="melhoria"),
                         _opt("etiqueta", "Etiqueta mais simples de imprimir", tag="melhoria"),
@@ -519,8 +594,12 @@ QUESTIONARIO_MOTOBOY: dict[str, Any] = {
                         _opt("nao", "Não", exclusiva=True),
                         _opt("whatsapp", "WhatsApp"),
                         _opt("mapa", "Mapa, como Google ou Waze"),
+                        _opt(
+                            "baixa_plataforma",
+                            "App da Shopee ou do Mercado Livre (só para dar baixa)",
+                        ),
                         _opt("planilha", "Planilha ou anotação"),
-                        _opt("outro_app", "Outro app da transportadora"),
+                        _opt("outro_app", "Outro app de gestão / transportadora"),
                         _opt("outro", "Outro", abre_texto=True),
                     ],
                 ),
