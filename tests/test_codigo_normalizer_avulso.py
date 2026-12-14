@@ -78,6 +78,48 @@ def test_lm_nao_e_mais_avulso():
     assert servico is None
 
 
+def test_alfanumerico_com_digitos_nao_vira_shopee():
+    """Não raspar LM/LOG/Magalu para inventar BR + 13 dígitos."""
+    for raw in (
+        "LM213776AP1911357",
+        "LOG213776AP1911357",
+        "ABC1234567890123",
+        "MGL0000123456789",
+    ):
+        c, servico, _ = normalize_codigo(raw, strict_qr=False)
+        assert c is None, raw
+        assert servico is None, raw
+        assert _normalize_shopee_codigo(raw, "") is None, raw
+
+
+def test_alfanumerico_nao_vira_ml_nem_telefone():
+    for raw in (
+        "LOG11987654321",
+        "XX11987654321",
+        "ABC45912345678",
+        "LOG45912345678",
+        "foo45912345678bar",
+    ):
+        c, servico, _ = normalize_codigo(raw, strict_qr=False)
+        assert c is None, raw
+        assert servico is None, raw
+
+
+def test_grouper_magalu_so_com_ml():
+    c, servico, _ = normalize_codigo(
+        "external_grouper_code^Ç^1234567890^", strict_qr=False
+    )
+    assert c is None
+    assert servico is None
+
+    c, servico, qr = normalize_codigo(
+        "external_grouper_code^Ç^459123456789^", strict_qr=False
+    )
+    assert c == "45912345678"
+    assert servico == "Mercado Livre"
+    assert qr is not None
+
+
 def test_normalize_shopee_embedded():
     assert _normalize_shopee_codigo("XBR2656127018725Y", "2656127018725") == "BR2656127018725"
 
