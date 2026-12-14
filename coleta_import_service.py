@@ -659,7 +659,7 @@ def confirmar_importacao(
             if exec_existente is not None:
                 status_existente = (exec_existente.status or "pendente").strip() or "pendente"
                 id_exec_existente = int(exec_existente.id_execucao)
-        except Exception:
+        except HTTPException:
             pass
         return {
             "inseridos": 0,
@@ -829,22 +829,26 @@ def confirmar_importacao(
         data_operacao=data_operacao,
     )
 
-    db.commit()
-
-    totais = obter_totais_por_nome_base(
-        db, sub_base=sub_base, base_nome=base, data_operacao=data_operacao
-    )
-    # Status operacional da base no seletor (ColetaExecucao).
+    # Lê status antes do commit (mesma sessão, sem round-trip extra).
     id_execucao = int(
         getattr(coleta, "execucao_id", None)
         or getattr(participante, "execucao_id", None)
         or 0
     ) or None
-    status_base = "coletado"
+    status_base = "pendente"
     if id_execucao:
         execucao = db.get(ColetaExecucao, id_execucao)
         if execucao is not None:
-            status_base = (execucao.status or "coletado").strip() or "coletado"
+            status_base = (execucao.status or "pendente").strip() or "pendente"
+        elif (created + adopted) > 0:
+            # Volume gravado nesta importação: seletor não deve ficar pendente.
+            status_base = "coletado"
+
+    db.commit()
+
+    totais = obter_totais_por_nome_base(
+        db, sub_base=sub_base, base_nome=base, data_operacao=data_operacao
+    )
 
     return {
         "inseridos": created,
