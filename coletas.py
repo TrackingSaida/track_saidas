@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, List, Literal, Dict, Tuple, Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
@@ -73,6 +73,16 @@ class ColetaLancarAvulsoIn(BaseModel):
     photo_id: Optional[str] = Field(default=None, max_length=80)
     photo_ids: Optional[List[Optional[str]]] = None
     data_operacao: Optional[date] = None
+
+
+class ColetaImportConfirmIn(BaseModel):
+    base: str = Field(min_length=1)
+    data_operacao: Optional[date] = None
+    linhas: List[Dict[str, Any]] = Field(default_factory=list, max_length=2000)
+
+
+class ColetaImportGeocodeIn(BaseModel):
+    id_saidas: List[int] = Field(default_factory=list, max_length=50)
 
 
 class ResumoLote(BaseModel):
@@ -884,6 +894,100 @@ def registrar_coleta_em_lote(
     except Exception as e:
         db.rollback()
         raise HTTPException(500, f"Falha ao registrar lote: {e}")
+
+
+# ============================================================
+# Importação por planilha (CSV/XLSX) — preview → confirmar → geocode
+# ============================================================
+
+@router.post("/import/preview")
+async def preview_import_coletas(
+    base: str = Query(..., min_length=1),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Analisa CSV/XLSX sem gravar. Base já selecionada na tela de coleta."""
+    import anyio
+
+    from coleta_import_service import preview_importacao, read_upload
+    from db import SessionLocal
+
+    sub_base = _sub_base_from_token_or_422(current_user)
+    exigir_modo(db, sub_base, "codigo")
+    content, filename = await read_upload(file)
+    base_nome = base.strip()
+
+    def _run_preview():
+        # Sessão própria no thread — Session do request não é thread-safe.
+        thread_db = SessionLocal()
+        try:
+            return preview_importacao(
+                thread_db,
+                sub_base=sub_base,
+                base_nome=base_nome,
+                content=content,
+                filename=filename,
+            )
+        finally:
+            thread_db.close()
+
+    # CEP/lookup sincronos: fora do event loop para não travar o worker.
+    return await anyio.to_thread.run_sync(_run_preview)
+
+
+@router.post("/import/confirmar")
+def confirmar_import_coletas(
+    payload: ColetaImportConfirmIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Grava pacotes válidos do preview e devolve ids para geocode em lotes."""
+    from coleta_import_service import confirmar_importacao
+
+    sub_base = _sub_base_from_token_or_422(current_user)
+    exigir_modo(db, sub_base, "codigo")
+    data_operacao = _resolver_data_operacao_leitura(current_user, payload.data_operacao)
+    if data_operacao < date.today():
+        from coleta_operacional_routes import _garantir_nao_fechado
+        from coleta_operacional_service import resolver_executor as _resolver_executor_op
+
+        _, motoboy_id_chk = _resolver_executor_op(db, current_user)
+        _garantir_nao_fechado(
+            db,
+            sub_base=sub_base,
+            base_nome=payload.base.strip(),
+            data_operacao=data_operacao,
+            motoboy_id=motoboy_id_chk,
+        )
+    try:
+        return confirmar_importacao(
+            db,
+            current_user=current_user,
+            sub_base=sub_base,
+            base_nome=payload.base.strip(),
+            data_operacao=data_operacao,
+            linhas=payload.linhas,
+        )
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(500, f"Falha ao confirmar importação: {e}")
+
+
+@router.post("/import/geocode")
+def geocode_import_coletas(
+    payload: ColetaImportGeocodeIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Localiza no mapa um lote de pacotes importados (progresso na UI)."""
+    from coleta_import_service import geocode_saidas_lote
+
+    sub_base = _sub_base_from_token_or_422(current_user)
+    return geocode_saidas_lote(db, sub_base=sub_base, id_saidas=payload.id_saidas)
 
 
 @router.post("/lancar-avulso", response_model=ColetaLancarAvulsoOut, status_code=201)

@@ -1225,7 +1225,10 @@ def corrigir_quantidades_participante(
     coletas_ligadas = db.scalars(
         select(Coleta).where(Coleta.participante_id == participante.id_participante)
     ).all()
-    tem_leitura = any((c.origem or "") in ("codigo", "leitura", "lote") for c in coletas_ligadas)
+    tem_leitura = any(
+        (c.origem or "") in ("codigo", "leitura", "lote", "importacao_planilha")
+        for c in coletas_ligadas
+    )
     # Manual puro: sincroniza a Coleta do participante.
     # Leitura (ou mistura com leitura): lança ajuste financeiro sem criar/apagar Saída.
     if execucao.modo == "coleta_manual":

@@ -133,6 +133,17 @@ class AvisoMotoboyOut(BaseModel):
     criado_em: Optional[datetime] = None
     lido: bool = False
     lido_em: Optional[datetime] = None
+    kind: str = "aviso_base"
+    source: str = "aviso"
+    codigo: Optional[str] = None
+    id_saida: Optional[int] = None
+    peer_nome: Optional[str] = None
+    ref_tipo: Optional[str] = None
+    ref_id: Optional[int] = None
+
+
+class UnreadCountOut(BaseModel):
+    unread_count: int
 
 
 def _check_rate_limit(db: Session, *, sub_base: str, user_id: int) -> None:
@@ -282,6 +293,24 @@ def _create_aviso_record(
     db.flush()
     for mid in dest_ids:
         db.add(AvisoDestinatario(aviso_id=aviso.id, motoboy_id=mid))
+    try:
+        from motoboy_inbox_service import registrar_aviso_para_destinatarios
+
+        registrar_aviso_para_destinatarios(
+            db,
+            aviso_id=int(aviso.id),
+            sub_base=sub_base,
+            titulo=titulo,
+            mensagem=mensagem,
+            prioridade=prioridade,
+            dest_ids=dest_ids,
+        )
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception(
+            "inbox_aviso_create_failed aviso_id=%s", getattr(aviso, "id", None)
+        )
     db.commit()
     db.refresh(aviso)
     _send_aviso_pushes(db, aviso=aviso, dest_ids=dest_ids)
@@ -409,13 +438,44 @@ def reenviar_aviso(
 mobile_router = APIRouter(prefix="/mobile/avisos", tags=["Mobile Avisos"])
 
 
+def _inbox_row_to_out(item: dict) -> AvisoMotoboyOut:
+    return AvisoMotoboyOut(
+        id=int(item["id"]),
+        titulo=item.get("titulo") or "",
+        mensagem=item.get("mensagem") or "",
+        prioridade=item.get("prioridade") or "normal",
+        criado_em=item.get("criado_em"),
+        lido=bool(item.get("lido")),
+        lido_em=item.get("lido_em"),
+        kind=item.get("kind") or "aviso_base",
+        source=item.get("source") or "inbox",
+        codigo=item.get("codigo"),
+        id_saida=item.get("id_saida"),
+        peer_nome=item.get("peer_nome"),
+        ref_tipo=item.get("ref_tipo"),
+        ref_id=item.get("ref_id"),
+    )
+
+
 @mobile_router.get("", response_model=List[AvisoMotoboyOut])
 def listar_avisos_motoboy(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_motoboy_avisos),
 ):
+    """Feed unificado: inbox (7 dias) + comunicados da base ainda sem espelho."""
+    from motoboy_inbox_service import REF_AVISO, listar_inbox
+
     motoboy_id = _require_motoboy(current_user)
     sub_base = _require_sub_base(current_user)
+    inbox = listar_inbox(db, motoboy_id=motoboy_id, sub_base=sub_base, limit=100)
+    mirrored_aviso_ids = {
+        int(i["ref_id"])
+        for i in inbox
+        if i.get("ref_tipo") == REF_AVISO and i.get("ref_id") is not None
+    }
+    out = [_inbox_row_to_out(i) for i in inbox]
+
+    # Cutover: comunicados recentes ainda não gravados na inbox.
     rows = db.execute(
         select(AvisoBase, AvisoDestinatario)
         .join(AvisoDestinatario, AvisoDestinatario.aviso_id == AvisoBase.id)
@@ -427,18 +487,71 @@ def listar_avisos_motoboy(
         .order_by(AvisoBase.criado_em.desc())
         .limit(100)
     ).all()
-    return [
-        AvisoMotoboyOut(
-            id=a.id,
-            titulo=a.titulo,
-            mensagem=a.mensagem,
-            prioridade=a.prioridade,
-            criado_em=a.criado_em,
-            lido=d.lido_em is not None,
-            lido_em=d.lido_em,
+    for a, d in rows:
+        if int(a.id) in mirrored_aviso_ids:
+            continue
+        kind = "aviso_urgente" if (a.prioridade or "") == "urgente" else "aviso_base"
+        out.append(
+            AvisoMotoboyOut(
+                id=int(a.id),
+                titulo=a.titulo,
+                mensagem=a.mensagem,
+                prioridade=a.prioridade,
+                criado_em=a.criado_em,
+                lido=d.lido_em is not None,
+                lido_em=d.lido_em,
+                kind=kind,
+                source="aviso",
+                ref_tipo=REF_AVISO,
+                ref_id=int(a.id),
+            )
         )
-        for a, d in rows
-    ]
+    out.sort(
+        key=lambda x: (
+            x.criado_em.isoformat() if x.criado_em else "",
+            x.id,
+        ),
+        reverse=True,
+    )
+    return out[:100]
+
+
+@mobile_router.get("/unread-count", response_model=UnreadCountOut)
+def unread_count_motoboy(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_motoboy_avisos),
+):
+    from motoboy_inbox_service import REF_AVISO, contar_nao_lidos
+    from models import MotoboyInboxItem
+
+    motoboy_id = _require_motoboy(current_user)
+    sub_base = _require_sub_base(current_user)
+    n = contar_nao_lidos(db, motoboy_id=motoboy_id, sub_base=sub_base)
+    # Evita double-count: só conta avisos legados sem item inbox correspondente.
+    aviso_ids_inbox = {
+        int(x)
+        for x in db.scalars(
+            select(MotoboyInboxItem.ref_id).where(
+                MotoboyInboxItem.motoboy_id == motoboy_id,
+                MotoboyInboxItem.sub_base == sub_base,
+                MotoboyInboxItem.ref_tipo == REF_AVISO,
+                MotoboyInboxItem.ref_id.isnot(None),
+            )
+        ).all()
+        if x is not None
+    }
+    legacy = db.execute(
+        select(AvisoBase.id)
+        .join(AvisoDestinatario, AvisoDestinatario.aviso_id == AvisoBase.id)
+        .where(
+            AvisoBase.sub_base == sub_base,
+            AvisoDestinatario.motoboy_id == motoboy_id,
+            AvisoDestinatario.lido_em.is_(None),
+            AvisoBase.criado_em >= _aviso_ttl_cutoff(),
+        )
+    ).all()
+    extra = sum(1 for (aid,) in legacy if int(aid) not in aviso_ids_inbox)
+    return UnreadCountOut(unread_count=int(n) + int(extra))
 
 
 @mobile_router.get("/urgentes-pendentes", response_model=List[AvisoMotoboyOut])
@@ -469,9 +582,37 @@ def listar_urgentes_pendentes(
             criado_em=a.criado_em,
             lido=False,
             lido_em=None,
+            kind="aviso_urgente",
+            source="aviso",
+            ref_tipo="aviso",
+            ref_id=int(a.id),
         )
         for a, d in rows
     ]
+
+
+@mobile_router.post("/inbox/{item_id}/lido")
+def marcar_inbox_lido(
+    item_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_motoboy_avisos),
+):
+    from motoboy_inbox_service import KIND_AVISO_BASE, KIND_AVISO_URGENTE, REF_AVISO, marcar_lido
+
+    motoboy_id = _require_motoboy(current_user)
+    sub_base = _require_sub_base(current_user)
+    row = marcar_lido(db, item_id=item_id, motoboy_id=motoboy_id, sub_base=sub_base)
+    if row.kind in (KIND_AVISO_BASE, KIND_AVISO_URGENTE) and row.ref_tipo == REF_AVISO and row.ref_id:
+        dest = db.scalar(
+            select(AvisoDestinatario).where(
+                AvisoDestinatario.aviso_id == int(row.ref_id),
+                AvisoDestinatario.motoboy_id == motoboy_id,
+            )
+        )
+        if dest and dest.lido_em is None:
+            dest.lido_em = datetime.utcnow()
+            db.commit()
+    return {"ok": True}
 
 
 @mobile_router.get("/{aviso_id}", response_model=AvisoMotoboyOut)
@@ -496,6 +637,7 @@ def obter_aviso_motoboy(
     a, d = row
     if a.criado_em and a.criado_em < _aviso_ttl_cutoff():
         raise HTTPException(410, "Este aviso expirou (disponível por 12 horas).")
+    kind = "aviso_urgente" if (a.prioridade or "") == "urgente" else "aviso_base"
     return AvisoMotoboyOut(
         id=a.id,
         titulo=a.titulo,
@@ -504,6 +646,10 @@ def obter_aviso_motoboy(
         criado_em=a.criado_em,
         lido=d.lido_em is not None,
         lido_em=d.lido_em,
+        kind=kind,
+        source="aviso",
+        ref_tipo="aviso",
+        ref_id=int(a.id),
     )
 
 
@@ -513,6 +659,9 @@ def marcar_aviso_lido(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_motoboy_avisos),
 ):
+    from motoboy_inbox_service import REF_AVISO
+    from models import MotoboyInboxItem
+
     motoboy_id = _require_motoboy(current_user)
     sub_base = _require_sub_base(current_user)
     dest = db.scalar(
@@ -528,5 +677,15 @@ def marcar_aviso_lido(
         raise HTTPException(404, "Aviso não encontrado.")
     if dest.lido_em is None:
         dest.lido_em = datetime.utcnow()
-        db.commit()
+    inbox = db.scalar(
+        select(MotoboyInboxItem).where(
+            MotoboyInboxItem.motoboy_id == motoboy_id,
+            MotoboyInboxItem.sub_base == sub_base,
+            MotoboyInboxItem.ref_tipo == REF_AVISO,
+            MotoboyInboxItem.ref_id == int(aviso_id),
+        )
+    )
+    if inbox and inbox.lido_em is None:
+        inbox.lido_em = datetime.utcnow()
+    db.commit()
     return {"ok": True}

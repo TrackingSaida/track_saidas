@@ -57,18 +57,21 @@ def _normalize_shopee_codigo(raw: str, all_digits: str) -> Optional[str]:
     if _is_codigo_shopee(text):
         return text
 
-    sh_match = re.search(r"(?:^|[^A-Z0-9])(BR(?:\d{13}|\d{12}[A-Z]))(?=$|[^A-Z0-9])", text, re.I)
+    # Aceita BR embutido (ex.: XBR2656…Y). Não inventa BR a partir de LM/LOG sem o prefixo.
+    sh_match = re.search(r"(BR(?:\d{13}|\d{12}[A-Z]))", text, re.I)
     if sh_match:
         return sh_match.group(1).upper()
 
-    digits = re.sub(r"\D+", "", all_digits or text)
-    if len(digits) in (12, 13) and digits.isdigit():
-        candidate = f"BR{digits}"
+    # Só inventa BR a partir de dígitos quando o texto inteiro é numérico.
+    # Não raspar letras de LM/LOG/Magalu — isso inventava Shopee falso.
+    if re.fullmatch(r"\d+", text) and len(text) in (12, 13):
+        candidate = f"BR{text}"
         if _is_codigo_shopee(candidate):
             return candidate
 
-    if len(text) == 13 and text.endswith(tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZ")):
-        candidate = f"BR{text[:-1]}{text[-1]}"
+    # 12 dígitos + letra (sem BR), ex.: 123456789012A
+    if re.fullmatch(r"\d{12}[A-Z]", text):
+        candidate = f"BR{text}"
         if _is_codigo_shopee(candidate):
             return candidate
 
@@ -85,9 +88,20 @@ def _is_codigo_rte(raw: str) -> bool:
     return bool(_RTE_CODIGO_RE.match(_to_ascii_digits(str(raw or "")).upper().strip()))
 
 
+def _texto_sem_letras(value: str) -> bool:
+    """True se não há letras A–Z (permite dígitos e separadores de telefone)."""
+    text = _to_ascii_digits(str(value or "")).upper().strip()
+    return bool(text) and not re.search(r"[A-Z]", text)
+
+
 def _extract_ml_codigo(value: str) -> Optional[str]:
-    """Extrai código Mercado Livre (45-49) normalizado para 11 dígitos."""
+    """Extrai código Mercado Livre (45-49) normalizado para 11 dígitos.
+
+    Não raspa letras de LOG/ABC/Magalu: o texto precisa ser só dígitos/separadores.
+    """
     if not value:
+        return None
+    if not _texto_sem_letras(value):
         return None
     digits = re.sub(r"\D+", "", _to_ascii_digits(str(value)))
     ml_run = re.search(r"4[5-9]\d{9,}", digits)
@@ -100,8 +114,12 @@ def _is_telefone_brasil(raw: str, all_digits: Optional[str] = None) -> Optional[
     """
     Valida telefone BR (DDD + número). Retorna só dígitos (10 ou 11) ou None.
     Não aceita 12+ dígitos (prioridade Shopee).
+    Não raspa letras de LOG/LM — o texto precisa ser só dígitos/separadores.
     """
-    digits = re.sub(r"\D+", "", all_digits if all_digits is not None else _to_ascii_digits(str(raw or "")))
+    text = _to_ascii_digits(str(raw or "")).upper().strip()
+    if not text or re.search(r"[A-Z]", text):
+        return None
+    digits = re.sub(r"\D+", "", all_digits if all_digits is not None else text)
     if not digits:
         return None
     if len(digits) in (12, 13) and digits.startswith("55"):
@@ -161,7 +179,10 @@ def is_qr_like_scan_payload(raw_input: str) -> bool:
         return True
     if _normalize_shopee_codigo(raw, all_digits):
         return True
-    if _extract_ml_codigo(all_digits):
+    grouper = re.search(r"EXTERNAL_GROUPER_CODE\^Ç\^(\d+)\^", raw)
+    if grouper and _extract_ml_codigo(grouper.group(1)):
+        return True
+    if _extract_ml_codigo(raw):
         return True
     if _is_codigo_avulso_gerado(raw_input_str):
         return True
@@ -258,8 +279,16 @@ def normalize_codigo(raw_input: str, strict_qr: bool = False) -> tuple[Optional[
     if shopee:
         return shopee, "Shopee", None
 
-    # Mercado Livre (45–49 → 11 dígitos)
-    ml_codigo = _extract_ml_codigo(all_digits)
+    # Grouper Magalu: só passa se os dígitos já forem Mercado Livre.
+    grouper = re.search(r"EXTERNAL_GROUPER_CODE\^Ç\^(\d+)\^", raw)
+    if grouper:
+        ml_grouper = _extract_ml_codigo(grouper.group(1))
+        if ml_grouper:
+            return ml_grouper, "Mercado Livre", raw_input_str
+        return None, None, None
+
+    # Mercado Livre (45–49 → 11 dígitos); sem raspar letras.
+    ml_codigo = _extract_ml_codigo(raw)
     if ml_codigo:
         return ml_codigo, "Mercado Livre", raw_input_str
 

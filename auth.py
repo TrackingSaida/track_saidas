@@ -202,6 +202,8 @@ class UserResponse(BaseModel):
     confirmacao_saida_sessoes_habilitada: bool = False
     bloquear_saida_sem_coleta: bool = False
     exigir_coleta_antes_da_entrada: bool = False
+    devolucao_sub_base_habilitada: bool = False
+    motoboy_operacional_id: Optional[int] = None
     pode_lancar_avulso: bool = True
     pode_criar_avulso_coleta: bool = True
     pode_criar_avulso_saida: bool = True
@@ -522,13 +524,29 @@ def _tipo_owner_from_owner(owner: Owner) -> str:
     return "base" if v == "base" else "subbase"
 
 
-def _claims(user: User, owner: Owner, sub_base: Optional[str] = None) -> Dict[str, Any]:
+def _claims(
+    user: User,
+    owner: Owner,
+    sub_base: Optional[str] = None,
+    db: Optional[Session] = None,
+) -> Dict[str, Any]:
     """
     Tudo que o backend precisa no caminho crítico
     fica resolvido aqui, no login.
     sub_base opcional: usado no login root com seleção de tenant.
     """
     resolved_sub_base = (sub_base or getattr(owner, "sub_base", None) or user.sub_base or "").strip() or None
+    motoboy_operacional_id = None
+    try:
+        role_int = int(getattr(user, "role", -1))
+    except (TypeError, ValueError):
+        role_int = -1
+    if role_int in (0, 1, 2) and db is not None and getattr(user, "id", None) is not None:
+        from motoboy_operacional_service import resolve_motoboy_operacional
+
+        mb = resolve_motoboy_operacional(db, user)
+        if mb is not None and bool(getattr(mb, "ativo", True)):
+            motoboy_operacional_id = int(mb.id_motoboy)
     return {
         "sub": _subject(user),
         "uid": user.id,
@@ -560,6 +578,10 @@ def _claims(user: User, owner: Owner, sub_base: Optional[str] = None) -> Dict[st
         "exigir_coleta_antes_da_entrada": bool(
             getattr(owner, "exigir_coleta_antes_da_entrada", False)
         ),
+        "devolucao_sub_base_habilitada": bool(
+            getattr(owner, "devolucao_sub_base_habilitada", False)
+        ),
+        "motoboy_operacional_id": motoboy_operacional_id,
         # Política global: staff (root/admin/operador) também recebe no JWT.
         "avulso_exige_foto": bool(getattr(owner, "default_avulso_exige_foto", False)),
     }
@@ -619,9 +641,10 @@ def _issue_staff_auth(
     *,
     sub_base: Optional[str] = None,
     response: Optional[Response] = None,
+    db: Optional[Session] = None,
 ) -> Dict[str, Any]:
     resolved_sub_base = (sub_base or getattr(owner, "sub_base", None) or user.sub_base or "").strip()
-    token = create_access_token(_claims(user, owner, resolved_sub_base), expires)
+    token = create_access_token(_claims(user, owner, resolved_sub_base, db=db), expires)
     must_change = _must_change_password_from_user(user)
     if response is not None:
         _set_access_cookie(response, token, expires)
@@ -1014,7 +1037,7 @@ async def login_for_access_token(
 
     owner = _owner_for_sub_base(db, user.sub_base)
     expires = _staff_expires(user_credentials.remember)
-    issued = _issue_staff_auth(user, owner, expires)
+    issued = _issue_staff_auth(user, owner, expires, db=db)
     return {
         "access_token": issued["access_token"],
         "token_type": "bearer",
@@ -1047,7 +1070,7 @@ async def login_set_cookie(
 
     owner = _owner_for_sub_base(db, user.sub_base)
     expires = _staff_expires(user_credentials.remember)
-    issued = _issue_staff_auth(user, owner, expires, response=response)
+    issued = _issue_staff_auth(user, owner, expires, response=response, db=db)
     return {
         "ok": True,
         "user": issued["user"],
@@ -1098,7 +1121,7 @@ async def root_select_subbase(
 
     expires = _staff_expires(body.remember)
     issued = _issue_staff_auth(
-        user, owner, expires, sub_base=selected_sub_base, response=response,
+        user, owner, expires, sub_base=selected_sub_base, response=response, db=db,
     )
     logger.info(
         "root_select_subbase_success attempt_id=%s user_id=%s sub_base=%s",
@@ -1370,6 +1393,8 @@ async def read_users_me(
     exigir_coleta_antes_da_entrada = bool(
         getattr(current_user, "exigir_coleta_antes_da_entrada", False)
     )
+    devolucao_habilitada = bool(getattr(current_user, "devolucao_sub_base_habilitada", False))
+    motoboy_operacional_id = None
     sub_base = (
         getattr(current_user, "sub_base", None)
         or getattr(db_user, "sub_base", None)
@@ -1392,10 +1417,17 @@ async def read_users_me(
             exigir_coleta_antes_da_entrada = bool(
                 getattr(owner, "exigir_coleta_antes_da_entrada", False)
             )
+            devolucao_habilitada = bool(getattr(owner, "devolucao_sub_base_habilitada", False))
     if live_role == 4:
         avulso_exige_foto = bool(getattr(current_user, "avulso_exige_foto", False))
     elif owner is not None:
         avulso_exige_foto = bool(getattr(owner, "default_avulso_exige_foto", False))
+    if live_role in (0, 1, 2):
+        from motoboy_operacional_service import resolve_motoboy_operacional
+
+        mb_op = resolve_motoboy_operacional(db, db_user)
+        if mb_op is not None and bool(getattr(mb_op, "ativo", True)):
+            motoboy_operacional_id = int(mb_op.id_motoboy)
 
     aniversario_payload = resolve_aniversario_payload(
         getattr(db_user, "data_nascimento", None),
@@ -1430,6 +1462,8 @@ async def read_users_me(
         confirmacao_saida_sessoes_habilitada=confirmacao_sessoes,
         bloquear_saida_sem_coleta=bloquear_saida_sem_coleta,
         exigir_coleta_antes_da_entrada=exigir_coleta_antes_da_entrada,
+        devolucao_sub_base_habilitada=devolucao_habilitada,
+        motoboy_operacional_id=motoboy_operacional_id,
         pode_lancar_avulso=bool(getattr(current_user, "pode_lancar_avulso", True)) if live_role == 4 else True,
         pode_criar_avulso_coleta=bool(getattr(current_user, "pode_criar_avulso_coleta", True)) if live_role == 4 else True,
         pode_criar_avulso_saida=bool(getattr(current_user, "pode_criar_avulso_saida", True)) if live_role == 4 else True,

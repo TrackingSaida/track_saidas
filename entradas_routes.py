@@ -446,8 +446,10 @@ def lancar_avulso_entrada(
         mid = getattr(current_user, "motoboy_id", None)
         if mid:
             motoboy_foto = db.get(Motoboy, int(mid))
-    # Staff: política global do owner. Motoboy: owner global OU flag do perfil.
-    avulso_exige_foto = resolve_avulso_exige_foto(db, sub_base=sub_base, motoboy=motoboy_foto)
+    # Staff: foto opcional. Motoboy: owner global OU flag do perfil.
+    avulso_exige_foto = resolve_avulso_exige_foto(
+        db, sub_base=sub_base, motoboy=motoboy_foto, role=role
+    )
 
     foto_keys: List[str] = []
     for k in list(payload.foto_object_keys or []):

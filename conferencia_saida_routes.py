@@ -145,7 +145,6 @@ class SessaoAbertaOut(BaseModel):
     avulso_dia: int = 0
 
 
-
 def _require_staff(user: User) -> None:
     role = int(getattr(user, "role", 0) or 0)
     if role not in (0, 1, 2, 3):

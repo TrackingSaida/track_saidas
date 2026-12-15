@@ -41,6 +41,11 @@ ALWAYS_SEND_TYPES = frozenset(
         "transferencia_resolvida",
         "transferencia_recusada",
         "pedido_recusado",
+        "rota_pedido_entrou",
+        "rota_pedido_saiu",
+        # Atribuição operacional (staff/troca) não deve respeitar opt-out legado
+        "pacotes_atribuidos",
+        "pacote_removido_carga",
     }
 )
 
@@ -447,6 +452,7 @@ def enqueue_pacotes_atribuidos(
     sub_base: str,
     codigo: Optional[str] = None,
     delay_seconds: int = 60,
+    id_saida: Optional[int] = None,
 ) -> None:
     """Acumula atribuições no digest (upsert atômico — seguro em lote/paralelo)."""
     now = _now()
@@ -458,6 +464,8 @@ def enqueue_pacotes_atribuidos(
             motoboy_id=motoboy_id,
             sub_base=sub_base,
             tipo="pacotes_atribuidos",
+            peer_key="",
+            peer_label=None,
             count=1,
             last_codigo=codigo,
             flush_after=flush_after,
@@ -465,7 +473,7 @@ def enqueue_pacotes_atribuidos(
             atualizado_em=now,
         )
         .on_conflict_do_update(
-            constraint="uq_push_digest_motoboy_sub_tipo",
+            constraint="uq_push_digest_motoboy_sub_tipo_peer",
             set_={
                 "count": PushDigest.__table__.c.count + 1,
                 "last_codigo": codigo if codigo else PushDigest.__table__.c.last_codigo,
@@ -475,6 +483,85 @@ def enqueue_pacotes_atribuidos(
         )
     )
     db.execute(stmt)
+    try:
+        from motoboy_inbox_service import (
+            KIND_PACOTES_ATRIBUIDOS,
+            REF_SAIDA,
+            registrar_item,
+        )
+
+        label = (codigo or "").strip() or (
+            str(id_saida) if id_saida is not None else "pedido"
+        )
+        registrar_item(
+            db,
+            motoboy_id=int(motoboy_id),
+            sub_base=sub_base,
+            kind=KIND_PACOTES_ATRIBUIDOS,
+            titulo="Pacote atribuído",
+            mensagem=f"Pacote {label} foi atribuído a você",
+            ref_tipo=REF_SAIDA if id_saida is not None else None,
+            ref_id=int(id_saida) if id_saida is not None else None,
+            codigo=(codigo or "").strip() or None,
+            id_saida=id_saida,
+        )
+    except Exception:
+        logger.exception("inbox_pacotes_atribuidos_failed motoboy_id=%s", motoboy_id)
+
+
+def enqueue_rota_carga_digest(
+    db: Session,
+    *,
+    motoboy_id: int,
+    sub_base: str,
+    tipo: str,
+    codigo: Optional[str] = None,
+    peer_key: str = "",
+    peer_label: Optional[str] = None,
+    delay_seconds: int = 45,
+) -> None:
+    """Digest de pedidos que entram/saem da rota ativa, agrupado por destinatário/autor."""
+    now = _now()
+    flush_after = now + timedelta(seconds=delay_seconds)
+    key = (peer_key or "").strip()
+    label = (peer_label or "").strip() or None
+    stmt = (
+        pg_insert(PushDigest)
+        .values(
+            motoboy_id=motoboy_id,
+            sub_base=sub_base,
+            tipo=tipo,
+            peer_key=key,
+            peer_label=label,
+            count=1,
+            last_codigo=codigo,
+            flush_after=flush_after,
+            criado_em=now,
+            atualizado_em=now,
+        )
+        .on_conflict_do_update(
+            constraint="uq_push_digest_motoboy_sub_tipo_peer",
+            set_={
+                "count": PushDigest.__table__.c.count + 1,
+                "last_codigo": codigo if codigo else PushDigest.__table__.c.last_codigo,
+                "peer_label": label if label else PushDigest.__table__.c.peer_label,
+                "flush_after": flush_after,
+                "atualizado_em": now,
+            },
+        )
+    )
+    db.execute(stmt)
+
+
+def _mensagem_digest_rota(row: PushDigest) -> tuple[str, str, Dict[str, Any]]:
+    from rota_carga_aviso_pure import mensagem_digest_rota
+
+    return mensagem_digest_rota(
+        tipo=row.tipo,
+        count=int(row.count or 0),
+        codigo=row.last_codigo,
+        peer_label=row.peer_label,
+    )
 
 
 def flush_push_digests(db: Session) -> Dict[str, int]:
@@ -488,20 +575,27 @@ def flush_push_digests(db: Session) -> Dict[str, int]:
         if count <= 0:
             db.delete(row)
             continue
-        if count == 1 and row.last_codigo:
+        if row.tipo in ("rota_pedido_entrou", "rota_pedido_saiu"):
+            title, body, data = _mensagem_digest_rota(row)
+            tipo = row.tipo
+        elif count == 1 and row.last_codigo:
             title = "Novo pacote atribuído"
             body = f"Pacote {row.last_codigo} foi atribuído a você"
+            data = {"count": count, "codigo": row.last_codigo}
+            tipo = "pacotes_atribuidos"
         else:
             title = "Novos pacotes atribuídos"
             body = f"{count} novos pacotes atribuídos a você"
+            data = {"count": count, "codigo": row.last_codigo}
+            tipo = "pacotes_atribuidos"
         n = send_to_motoboy(
             db,
             motoboy_id=row.motoboy_id,
             sub_base=row.sub_base,
-            tipo="pacotes_atribuidos",
+            tipo=tipo,
             title=title,
             body=body,
-            data={"count": count, "codigo": row.last_codigo},
+            data=data,
         )
         sent += n
         db.delete(row)
