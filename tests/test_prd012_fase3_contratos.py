@@ -231,6 +231,131 @@ def test_confirmar_leitura_finaliza_e_nao_declara_saida():
     assert db.scalar(select(func.count()).select_from(SaidaSessao)) == 1
 
 
+def test_confirmar_leitura_staff_sem_sessao_usa_conferencia_do_dia():
+    """Staff atribui SAIU_PARA_ENTREGA sem sessão; Finalizar cria conferência do dia."""
+    db = _sqlite()
+    _base(db, flag=True)
+    hoje = date.today()
+    saida = _saida(db, "BR11", status="SAIU_PARA_ENTREGA")
+    saida.data = hoje
+    saida.timestamp = datetime.combine(hoje, datetime.min.time())
+    db.flush()
+    assert db.scalar(select(func.count()).select_from(SaidaSessao)) == 0
+
+    out = confirmar_leitura(
+        ConfirmarLeituraBody(
+            motoboy_id=10,
+            data_ref=hoje,
+            qtd=1,
+        ),
+        db,
+        _staff(),
+    )
+    assert out.sessao_id is None
+    assert out.fluxo_confirmacao_ativo is False
+    assert out.qtd_no_momento >= 1
+    assert out.status == "pendente"
+    db.refresh(saida)
+    assert saida.status == "SAIU_PARA_ENTREGA"
+    conf = db.scalar(
+        select(ConferenciaSaida).where(
+            ConferenciaSaida.motoboy_id == 10,
+            ConferenciaSaida.sessao_id.is_(None),
+        )
+    )
+    assert conf is not None
+    assert conf.status == "pendente"
+
+
+def test_confirmar_leitura_coletador_sem_sessao_retorna_404():
+    """Coletador (role 3) com flag ligada ainda exige sessão aberta."""
+    db = _sqlite()
+    _base(db, flag=True)
+    _saida(db, "BR12", status="SAIU_PARA_ENTREGA")
+    coletador = type(
+        "Coletador",
+        (),
+        {"id": 1, "role": 3, "sub_base": "base-a", "conferencia_saida_habilitada": True},
+    )()
+    with pytest.raises(HTTPException) as exc:
+        confirmar_leitura(
+            ConfirmarLeituraBody(motoboy_id=10, data_ref=date.today(), qtd=1),
+            db,
+            coletador,
+        )
+    assert exc.value.status_code == 404
+    assert exc.value.detail["code"] == "SESSAO_NAO_ENCONTRADA"
+
+
+def test_confirmar_leitura_staff_nao_reabre_dia_ja_conferido_por_sessao():
+    """Staff sem sessão não cria linha legada que rebaixa dia conferido por sessão."""
+    db = _sqlite()
+    _base(db, flag=True)
+    hoje = date.today()
+    da_sessao = _saida(db, "BR13", status="AGUARDANDO_CONFIRMACAO_SAIDA")
+    da_sessao.data = hoje
+    da_sessao.timestamp = datetime.combine(hoje, datetime.min.time())
+    sessao = incluir_saida_na_sessao(
+        db, saida=da_sessao, sub_base="base-a", motoboy_id=10, user_id=1, flag_ja_validada=True
+    )
+    confirmar_leitura(
+        ConfirmarLeituraBody(
+            motoboy_id=10,
+            data_ref=hoje,
+            sessao_id=int(sessao.id),
+            versao=int(sessao.versao),
+        ),
+        db,
+        _staff(),
+    )
+    conf_sessao = db.scalar(
+        select(ConferenciaSaida).where(ConferenciaSaida.sessao_id == sessao.id)
+    )
+    assert conf_sessao is not None
+    conf_sessao.status = "conferida"
+    db.flush()
+
+    staff_bip = _saida(db, "BR14", status="SAIU_PARA_ENTREGA")
+    staff_bip.data = hoje
+    staff_bip.timestamp = datetime.combine(hoje, datetime.min.time())
+    db.flush()
+
+    out = confirmar_leitura(
+        ConfirmarLeituraBody(motoboy_id=10, data_ref=hoje, qtd=1),
+        db,
+        _staff(),
+    )
+    assert out.status == "conferida"
+    assert out.total >= 1
+    legadas = db.scalars(
+        select(ConferenciaSaida).where(
+            ConferenciaSaida.motoboy_id == 10,
+            ConferenciaSaida.data_ref == hoje,
+            ConferenciaSaida.sessao_id.is_(None),
+        )
+    ).all()
+    assert legadas == []
+    db.refresh(conf_sessao)
+    assert conf_sessao.status == "conferida"
+
+
+def test_totais_dia_contam_saiu_fora_de_sessao_com_flag():
+    from saida_sessao_service import totais_operacionais_motoboy_dia
+
+    db = _sqlite()
+    _base(db, flag=True)
+    hoje = date.today()
+    saida = _saida(db, "BR15", status="SAIU_PARA_ENTREGA")
+    saida.data = hoje
+    saida.timestamp = datetime.combine(hoje, datetime.min.time())
+    db.flush()
+    totais = totais_operacionais_motoboy_dia(
+        db, sub_base="base-a", motoboy_id=10, data_ref=hoje
+    )
+    assert totais["total_dia"] == 1
+    assert totais["shopee_dia"] == 1
+
+
 def test_confirmacao_idempotente_nao_duplica_status_sessao_nem_historico():
     db = _sqlite()
     _base(db, flag=True)

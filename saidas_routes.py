@@ -121,6 +121,8 @@ def _enqueue_atribuicao_push_externa(
         )
         db.commit()
     except Exception:
+        # Não relança: a saída já foi commitada. Rollback só limpa a Session
+        # para a montagem da resposta da leitura continuar.
         logger.exception("enqueue_atribuicao_push_failed motoboy_id=%s", motoboy_id)
         try:
             db.rollback()
@@ -1124,6 +1126,7 @@ def ler_saida(
                 except Exception as e:
                     db.rollback()
                     raise HTTPException(500, f"Erro ao registrar saída: {e}")
+                # Push fora do try da gravação: falha de push não mascara sucesso.
                 _enqueue_atribuicao_push_externa(
                     db,
                     current_user=current_user,
@@ -1185,23 +1188,24 @@ def ler_saida(
             sessao = _vincular_sessao(row)
             db.commit()
             db.refresh(row)
-            _enqueue_atribuicao_push_externa(
-                db,
-                current_user=current_user,
-                sub_base=sub_base,
-                motoboy_id=motoboy_id,
-                codigo=codigo,
-            )
-            return JSONResponse(
-                status_code=201,
-                content=_resposta_leitura(row, qr_result, sessao),
-            )
         except HTTPException:
             db.rollback()
             raise
         except Exception as e:
             db.rollback()
             raise HTTPException(500, f"Erro ao registrar saída: {e}")
+        # Push depois do commit: falha não vira 500 da leitura.
+        _enqueue_atribuicao_push_externa(
+            db,
+            current_user=current_user,
+            sub_base=sub_base,
+            motoboy_id=motoboy_id,
+            codigo=codigo
+        )
+        return JSONResponse(
+            status_code=201,
+            content=_resposta_leitura(row, qr_result, sessao),
+        )
 
     # Existe: decidir por status e entregador
     status_norm = normalizar_status_saida(existente.status)
@@ -1245,17 +1249,17 @@ def ler_saida(
         try:
             db.commit()
             db.refresh(existente)
-            _enqueue_atribuicao_push_externa(
-                db,
-                current_user=current_user,
-                sub_base=sub_base,
-                motoboy_id=motoboy_id,
-                codigo=existente.codigo,
-            )
-            return _resposta_leitura(existente, qr_result, sessao)
         except Exception:
             db.rollback()
             raise HTTPException(500, "Erro ao atualizar saída.")
+        _enqueue_atribuicao_push_externa(
+            db,
+            current_user=current_user,
+            sub_base=sub_base,
+            motoboy_id=motoboy_id,
+            codigo=existente.codigo
+        )
+        return _resposta_leitura(existente, qr_result, sessao)
 
     if status_norm == "aguardando_coleta":
         # Pedido sincronizado (ML/Shopee) só vira Coletado pela coleta, que registra a cobrança.
@@ -1298,17 +1302,17 @@ def ler_saida(
         try:
             db.commit()
             db.refresh(existente)
-            _enqueue_atribuicao_push_externa(
-                db,
-                current_user=current_user,
-                sub_base=sub_base,
-                motoboy_id=motoboy_id,
-                codigo=existente.codigo,
-            )
-            return _resposta_leitura(existente, qr_result, sessao)
         except Exception:
             db.rollback()
             raise HTTPException(500, "Erro ao atualizar saída.")
+        _enqueue_atribuicao_push_externa(
+            db,
+            current_user=current_user,
+            sub_base=sub_base,
+            motoboy_id=motoboy_id,
+            codigo=existente.codigo
+        )
+        return _resposta_leitura(existente, qr_result, sessao)
 
     if status_norm == STATUS_NA_BASE:
         status_anterior = existente.status
@@ -1331,17 +1335,17 @@ def ler_saida(
         try:
             db.commit()
             db.refresh(existente)
-            _enqueue_atribuicao_push_externa(
-                db,
-                current_user=current_user,
-                sub_base=sub_base,
-                motoboy_id=motoboy_id,
-                codigo=existente.codigo,
-            )
-            return _resposta_leitura(existente, qr_result, sessao)
         except Exception:
             db.rollback()
             raise HTTPException(500, "Erro ao atualizar saída.")
+        _enqueue_atribuicao_push_externa(
+            db,
+            current_user=current_user,
+            sub_base=sub_base,
+            motoboy_id=motoboy_id,
+            codigo=existente.codigo
+        )
+        return _resposta_leitura(existente, qr_result, sessao)
 
     if not _status_ja_em_rota_ou_saida(status_norm):
         gate = avaliar_prerequisito_saida(
@@ -1385,10 +1389,10 @@ def ler_saida(
             try:
                 db.commit()
                 db.refresh(existente)
-                return _resposta_leitura(existente, qr_result, sessao)
             except Exception:
                 db.rollback()
                 raise HTTPException(500, "Erro ao reatribuir saída.")
+            return _resposta_leitura(existente, qr_result, sessao)
 
         # mesmo entregador/motoboy → 200 idempotente (sem 409)
         mesmo_ent = False
@@ -1666,10 +1670,10 @@ def ler_saida(
         try:
             db.commit()
             db.refresh(existente)
-            return _resposta_leitura(existente, qr_result, sessao)
         except Exception:
             db.rollback()
             raise HTTPException(500, "Erro ao reativar saída encerrada.")
+        return _resposta_leitura(existente, qr_result, sessao)
 
     # status cancelado ou outro: tenta completar QR; retorna como está
     qr_result = apply_qr_payload_if_needed(existente, qr_payload_raw, servico)
