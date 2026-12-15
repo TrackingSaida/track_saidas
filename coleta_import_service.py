@@ -92,6 +92,17 @@ def _servico_label(key: str) -> str:
     return "avulso"
 
 
+def _servico_exibicao(key: str, saida_servico: Any = None) -> str:
+    """Label canônico para UI (lista/remoção após import)."""
+    raw = str(saida_servico or "").strip()
+    low = raw.lower()
+    if "shopee" in low or key == "shopee":
+        return "Shopee"
+    if "mercado" in low or "flex" in low or low == "ml" or key == "mercado_livre":
+        return "Mercado Livre"
+    return "Avulso"
+
+
 def _cell_str(value: Any) -> str:
     if value is None:
         return ""
@@ -637,6 +648,7 @@ def confirmar_importacao(
     created = 0
     adopted = 0
     id_saidas: List[int] = []
+    itens_gravados: List[Dict[str, Any]] = []
     geocode_ids: List[int] = []
     avulso_ids: List[int] = []
     avulso_valores_por_saida: Dict[int, Dict[str, str]] = {}
@@ -671,6 +683,7 @@ def confirmar_importacao(
             "status_base": status_existente,
             "id_execucao": id_exec_existente,
             "id_saidas": [],
+            "itens_gravados": [],
             "geocode_pendentes": [],
             "resumo_preview": {
                 "total_flex": classified["total_flex"],
@@ -746,6 +759,13 @@ def confirmar_importacao(
             count[serv_key] = count.get(serv_key, 0) + 1
             adopted += 1
             id_saidas.append(int(saida.id_saida))
+            itens_gravados.append(
+                {
+                    "id_saida": int(saida.id_saida),
+                    "codigo": str(saida.codigo or row.get("codigo") or "").strip(),
+                    "servico": _servico_exibicao(serv_key, getattr(saida, "servico", None)),
+                }
+            )
             if endereco and (endereco.get("rua") or endereco.get("endereco_formatado")):
                 geocode_ids.append(int(saida.id_saida))
             continue
@@ -802,6 +822,13 @@ def confirmar_importacao(
         count[serv_key] = count.get(serv_key, 0) + 1
         created += 1
         id_saidas.append(int(saida.id_saida))
+        itens_gravados.append(
+            {
+                "id_saida": int(saida.id_saida),
+                "codigo": str(codigo or "").strip(),
+                "servico": _servico_exibicao(serv_key, getattr(saida, "servico", None)),
+            }
+        )
         if endereco and (endereco.get("rua") or endereco.get("endereco_formatado")):
             geocode_ids.append(int(saida.id_saida))
 
@@ -861,6 +888,7 @@ def confirmar_importacao(
         "id_execucao": id_execucao,
         "id_coleta": int(coleta.id_coleta),
         "id_saidas": id_saidas,
+        "itens_gravados": itens_gravados,
         "geocode_pendentes": geocode_ids,
         "resumo_preview": {
             "total_flex": count["mercado_livre"],
