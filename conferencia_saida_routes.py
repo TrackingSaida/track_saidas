@@ -138,6 +138,12 @@ class SessaoAbertaOut(BaseModel):
     sessao_total: int = 0
     versao: Optional[int] = None
     saida_ids: List[int] = Field(default_factory=list)
+    # Totais operacionais do motoboy no dia (sessões + pacotes fora de sessão).
+    total_dia: int = 0
+    shopee_dia: int = 0
+    ml_dia: int = 0
+    avulso_dia: int = 0
+
 
 
 def _require_staff(user: User) -> None:
@@ -344,56 +350,88 @@ def confirmar_leitura(
     _require_flag(db, current_user, sub_base)
 
     fluxo_sessao = fluxo_confirmacao_ativo(db, sub_base)
+    staff_sem_sessao = False
     if fluxo_sessao:
-        try:
-            sessao = finalizar_sessao(
-                db,
-                sub_base=sub_base,
-                motoboy_id=int(body.motoboy_id),
-                user_id=int(current_user.id),
-                sessao_id=body.sessao_id,
-                versao_esperada=body.versao,
-            )
-            if sessao.estado != "FINALIZADA":
-                db.commit()
-                raise HTTPException(
-                    422,
-                    detail={"code": "SEM_LEITURAS", "message": "A sessão não possui pacotes válidos."},
-                )
-            row = db.scalar(
-                select(ConferenciaSaida).where(ConferenciaSaida.sessao_id == sessao.id)
-            )
-            if row is None:
-                raise HTTPException(500, "Conferência da sessão não foi criada.")
-            db.commit()
-            db.refresh(sessao)
-            db.refresh(row)
-        except HTTPException:
-            db.rollback()
-            raise
-        except Exception as e:
-            db.rollback()
-            raise HTTPException(500, f"Erro ao finalizar sessão de leitura: {e}")
+        from saida_sessao_service import obter_sessao_aberta
 
-        nome = carregar_nomes_motoboy(db, [int(body.motoboy_id)]).get(
-            int(body.motoboy_id), f"Motoboy {body.motoboy_id}"
-        )
-        return ConfirmarLeituraOut(
-            motoboy_id=int(body.motoboy_id),
-            motoboy_nome=nome,
-            data_ref=sessao.data_ref,
-            status=row.status,
-            qtd_no_momento=int(sessao.total_snapshot or 0),
-            sum_shopee=int(sessao.total_shopee_snapshot or 0),
-            sum_mercado=int(sessao.total_ml_snapshot or 0),
-            sum_avulso=int(sessao.total_avulso_snapshot or 0),
-            total=int(sessao.total_snapshot or 0),
-            virou_reconferir=False,
-            sessao_id=int(sessao.id),
-            sessao_status=sessao.estado,
-            sessao_total=int(sessao.total_snapshot or 0),
-            fluxo_confirmacao_ativo=True,
-        )
+        # Staff root/admin/operador (0–2): se não há sessão ABERTA (bip sem sessão
+        # ou sessão já encerrada), cai na conferência do dia.
+        # Coletador (3) continua exigindo sessão aberta.
+        # sessao_id já FINALIZADA não conta como aberta (senão bloqueia o fallback).
+        try:
+            role_atual = int(getattr(current_user, "role", 0) or 0)
+        except (TypeError, ValueError):
+            role_atual = 0
+        eh_staff_operacao = role_atual in (0, 1, 2)
+
+        sessao_aberta = None
+        if body.sessao_id is not None:
+            sessao_aberta = db.scalar(
+                select(SaidaSessao).where(
+                    SaidaSessao.id == int(body.sessao_id),
+                    SaidaSessao.sub_base == sub_base,
+                    SaidaSessao.motoboy_id == int(body.motoboy_id),
+                    SaidaSessao.estado == "ABERTA",
+                )
+            )
+        if sessao_aberta is None:
+            sessao_aberta = obter_sessao_aberta(
+                db, sub_base=sub_base, motoboy_id=int(body.motoboy_id)
+            )
+        staff_sem_sessao = sessao_aberta is None and eh_staff_operacao
+        if not staff_sem_sessao:
+            try:
+                sessao = finalizar_sessao(
+                    db,
+                    sub_base=sub_base,
+                    motoboy_id=int(body.motoboy_id),
+                    user_id=int(current_user.id),
+                    sessao_id=body.sessao_id,
+                    versao_esperada=body.versao,
+                )
+                if sessao.estado != "FINALIZADA":
+                    db.commit()
+                    raise HTTPException(
+                        422,
+                        detail={
+                            "code": "SEM_LEITURAS",
+                            "message": "A sessão não possui pacotes válidos.",
+                        },
+                    )
+                row = db.scalar(
+                    select(ConferenciaSaida).where(ConferenciaSaida.sessao_id == sessao.id)
+                )
+                if row is None:
+                    raise HTTPException(500, "Conferência da sessão não foi criada.")
+                db.commit()
+                db.refresh(sessao)
+                db.refresh(row)
+            except HTTPException:
+                db.rollback()
+                raise
+            except Exception as e:
+                db.rollback()
+                raise HTTPException(500, f"Erro ao finalizar sessão de leitura: {e}")
+
+            nome = carregar_nomes_motoboy(db, [int(body.motoboy_id)]).get(
+                int(body.motoboy_id), f"Motoboy {body.motoboy_id}"
+            )
+            return ConfirmarLeituraOut(
+                motoboy_id=int(body.motoboy_id),
+                motoboy_nome=nome,
+                data_ref=sessao.data_ref,
+                status=row.status,
+                qtd_no_momento=int(sessao.total_snapshot or 0),
+                sum_shopee=int(sessao.total_shopee_snapshot or 0),
+                sum_mercado=int(sessao.total_ml_snapshot or 0),
+                sum_avulso=int(sessao.total_avulso_snapshot or 0),
+                total=int(sessao.total_snapshot or 0),
+                virou_reconferir=False,
+                sessao_id=int(sessao.id),
+                sessao_status=sessao.estado,
+                sessao_total=int(sessao.total_snapshot or 0),
+                fluxo_confirmacao_ativo=True,
+            )
 
     saidas = listar_saidas_motoboy_dia(
         db,
@@ -413,6 +451,39 @@ def confirmar_leitura(
                 "message": "Não há leituras operacionais deste motoboy para a data informada.",
             },
         )
+
+    shopee, ml, avulso = somar_servicos_saidas(saidas)
+    nome = carregar_nomes_motoboy(db, [int(body.motoboy_id)]).get(
+        int(body.motoboy_id), f"Motoboy {body.motoboy_id}"
+    )
+    total_vivo = shopee + ml + avulso
+
+    # Staff sem sessão + já há conferência por sessão no dia: não cria linha
+    # legada (pendente) que reabre o agrupamento do dia.
+    if staff_sem_sessao:
+        confs_sessao = db.scalars(
+            select(ConferenciaSaida).where(
+                ConferenciaSaida.sub_base == sub_base,
+                ConferenciaSaida.motoboy_id == int(body.motoboy_id),
+                ConferenciaSaida.data_ref == body.data_ref,
+                ConferenciaSaida.sessao_id.isnot(None),
+            )
+        ).all()
+        if confs_sessao:
+            status_grupo = status_agrupado_conferencia([r.status for r in confs_sessao])
+            return ConfirmarLeituraOut(
+                motoboy_id=int(body.motoboy_id),
+                motoboy_nome=nome,
+                data_ref=body.data_ref,
+                status=status_grupo,
+                qtd_no_momento=total_vivo,
+                sum_shopee=shopee,
+                sum_mercado=ml,
+                sum_avulso=avulso,
+                total=total_vivo,
+                virou_reconferir=False,
+                fluxo_confirmacao_ativo=True,
+            )
 
     try:
         row, virou_reconferir = upsert_conferencia_dia(
@@ -437,8 +508,6 @@ def confirmar_leitura(
         try:
             from push_notification_service import send_to_staff_sub_base
 
-            nomes = carregar_nomes_motoboy(db, [int(body.motoboy_id)])
-            nome = nomes.get(int(body.motoboy_id)) or f"Motoboy {body.motoboy_id}"
             send_to_staff_sub_base(
                 db,
                 sub_base=sub_base,
@@ -454,10 +523,6 @@ def confirmar_leitura(
         except Exception:
             pass
 
-    shopee, ml, avulso = somar_servicos_saidas(saidas)
-    nome = carregar_nomes_motoboy(db, [int(body.motoboy_id)]).get(
-        int(body.motoboy_id), f"Motoboy {body.motoboy_id}"
-    )
     return ConfirmarLeituraOut(
         motoboy_id=int(body.motoboy_id),
         motoboy_nome=nome,
@@ -467,7 +532,7 @@ def confirmar_leitura(
         sum_shopee=shopee,
         sum_mercado=ml,
         sum_avulso=avulso,
-        total=shopee + ml + avulso,
+        total=total_vivo,
         virou_reconferir=bool(virou_reconferir),
         fluxo_confirmacao_ativo=False,
     )
