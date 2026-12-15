@@ -40,6 +40,7 @@ class SaidaHistoricoItemOut(BaseModel):
     observacao_ocorrencia: Optional[str] = None
     tentativa: Optional[int] = None
     plataforma: Optional[str] = None
+    recebido_por: Optional[str] = None
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -54,6 +55,7 @@ class EntregaHistoricoItemOut(BaseModel):
     motivo_ocorrencia: Optional[str] = None
     observacao_ocorrencia: Optional[str] = None
     tentativa: Optional[int] = None
+    recebido_por: Optional[str] = None
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -96,6 +98,7 @@ def _campos_from_payload(raw: Optional[str]) -> Dict[str, Any]:
     data = parse_historico_payload(raw)
     motivo = str(data.get("motivo_ocorrencia") or "").strip() or None
     obs = str(data.get("observacao_ocorrencia") or "").strip() or None
+    recebido_por = str(data.get("recebido_por") or "").strip() or None
     tentativa = None
     if data.get("tentativa") is not None:
         try:
@@ -106,6 +109,7 @@ def _campos_from_payload(raw: Optional[str]) -> Dict[str, Any]:
         "motivo_ocorrencia": motivo,
         "observacao_ocorrencia": obs,
         "tentativa": tentativa,
+        "recebido_por": recebido_por,
     }
 
 
@@ -128,7 +132,10 @@ def listar_historico_saida(db: Session, id_saida: int) -> List[SaidaHistoricoIte
         data = parse_historico_payload(getattr(h, "payload", None))
         plataforma = str(data.get("plataforma") or "").strip() or None
         if evento_norm == "devolucao":
-            base_nome = str(data.get("sub_base_nome") or "").strip()
+            base_nome = (
+                str(data.get("base_coletada") or "").strip()
+                or str(data.get("sub_base_nome") or "").strip()
+            )
             acao_label = f"Devolvido à {base_nome}" if base_nome else "Devolvido à base"
         if evento_norm == "leitura_removida":
             acao_label = rotulo_leitura_removida(str(data.get("fluxo") or "").strip() or None)
@@ -161,6 +168,7 @@ def listar_historico_saida(db: Session, id_saida: int) -> List[SaidaHistoricoIte
                 observacao_ocorrencia=extra["observacao_ocorrencia"],
                 tentativa=extra["tentativa"],
                 plataforma=plataforma,
+                recebido_por=extra["recebido_por"],
             )
         )
     return out
@@ -178,6 +186,7 @@ def projetar_historico_mobile(items: List[SaidaHistoricoItemOut]) -> List[Entreg
             motivo_ocorrencia=item.motivo_ocorrencia,
             observacao_ocorrencia=item.observacao_ocorrencia,
             tentativa=item.tentativa,
+            recebido_por=item.recebido_por,
         )
         for item in items
     ]

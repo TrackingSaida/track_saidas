@@ -28,6 +28,7 @@ if "backblazeb2.com" in B2_ENDPOINT_URL:
         _B2_REGION = match.group(1)
 
 _OBJECT_KEY_SAIDA_RE = re.compile(r"^saida/(\d+)/")
+_EVENTO_FROM_KEY_ORDER = ("devolucao", "lancar_avulso", "entregue", "ausente")
 
 
 class FotoItem(TypedDict, total=False):
@@ -36,6 +37,17 @@ class FotoItem(TypedDict, total=False):
     tentativa: int
     photo_id: Optional[str]
     created_at: Optional[str]
+
+
+def infer_evento_from_key(object_key: str) -> Optional[str]:
+    """Infere evento tipado pelo path (ex.: saida/1/devolucao/a.jpg)."""
+    key = (object_key or "").strip().lower()
+    if not key:
+        return None
+    for evento in _EVENTO_FROM_KEY_ORDER:
+        if f"/{evento}/" in key:
+            return evento
+    return None
 
 
 def b2_configured() -> bool:
@@ -86,13 +98,23 @@ def _coerce_foto_item(raw: Any) -> Optional[FotoItem]:
         key = raw.strip()
         if not key:
             return None
-        return FotoItem(key=key, evento="legacy", tentativa=1, photo_id=None, created_at=None)
+        return FotoItem(
+            key=key,
+            evento=infer_evento_from_key(key) or "legacy",
+            tentativa=1,
+            photo_id=None,
+            created_at=None,
+        )
     if isinstance(raw, dict):
         key = str(raw.get("key") or "").strip()
         if not key:
             return None
         evento_raw = str(raw.get("evento") or "legacy").strip().lower()
         evento = evento_raw if evento_raw in EVENTOS_FOTO else "legacy"
+        # Path tipado manda: evita metadata errada (ex.: entregue + key …/devolucao/…).
+        inferred = infer_evento_from_key(key)
+        if inferred:
+            evento = inferred
         try:
             tentativa = int(raw.get("tentativa") or 1)
         except (TypeError, ValueError):
@@ -193,7 +215,7 @@ def build_foto_item(
     created_at: Optional[str] = None,
 ) -> FotoItem:
     evento_norm = (evento or "").strip().lower()
-    if evento_norm not in ("entregue", "ausente"):
+    if evento_norm not in EVENTOS_FOTO:
         evento_norm = "legacy"
     return FotoItem(
         key=key.strip(),
@@ -202,6 +224,41 @@ def build_foto_item(
         photo_id=(photo_id or "").strip() or None,
         created_at=created_at or datetime.now(timezone.utc).isoformat(),
     )
+
+
+def _parse_foto_created_at(raw: Optional[str]) -> Optional[datetime]:
+    value = (raw or "").strip()
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def tem_foto_evento_apos(
+    items: List[FotoItem],
+    *,
+    evento: str,
+    after_ts: Optional[datetime] = None,
+) -> bool:
+    """True se existir foto tipada do evento; quando after_ts, exige created_at posterior."""
+    evento_norm = (evento or "").strip().lower()
+    after_cmp: Optional[datetime] = None
+    if after_ts is not None:
+        after_cmp = after_ts if after_ts.tzinfo else after_ts.replace(tzinfo=timezone.utc)
+    for item in items:
+        if str(item.get("evento") or "").strip().lower() != evento_norm:
+            continue
+        if after_cmp is None:
+            return True
+        created = _parse_foto_created_at(item.get("created_at"))
+        if created is not None and created > after_cmp:
+            return True
+    return False
 
 
 def collect_b2_keys_from_foto_urls(foto_urls: List[Optional[str]]) -> List[str]:

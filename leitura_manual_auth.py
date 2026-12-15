@@ -244,14 +244,22 @@ def resolve_avulso_exige_foto(
     *,
     sub_base: str,
     motoboy: Optional[Motoboy] = None,
+    role: Optional[int] = None,
 ) -> bool:
     """
     Foto obrigatória no lançamento de avulso.
 
-    - Política global do owner (`default_avulso_exige_foto`) vale para todos os perfis
-      (root/admin/operador/motoboy).
-    - Sem global: exige se o motoboy da operação tiver `avulso_exige_foto`.
+    - Staff (root/admin/operador, roles 0–2): nunca obrigatória (anexo opcional).
+    - Motoboy (role 4) ou sem role informado: política global do owner
+      (`default_avulso_exige_foto`) OU flag `avulso_exige_foto` do motoboy.
     """
+    try:
+        role_int = int(role) if role is not None else None
+    except (TypeError, ValueError):
+        role_int = None
+    if role_int in (0, 1, 2):
+        return False
+
     sub = (sub_base or "").strip()
     if sub:
         owner = db.scalar(select(Owner).where(Owner.sub_base == sub))
