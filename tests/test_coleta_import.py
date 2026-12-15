@@ -18,8 +18,10 @@ from coleta_import_service import (
     ACAO_ERRO,
     ACAO_IMPORTAR,
     ACAO_PULAR,
+    _servico_exibicao,
     classificar_linhas,
     classificar_pacote,
+    confirmar_importacao,
     ler_linhas_arquivo,
 )
 
@@ -264,3 +266,55 @@ def test_classificar_linhas_avulso_com_campo_pacote():
     assert row["campos_avulso"]["pacotes_planilha"] == "XYZ999"
     assert row["campos_avulso"]["cliente"] == "Maria"
     assert row["campos_avulso"]["cep"] == "01310-100"
+
+
+def test_servico_exibicao_canonico():
+    assert _servico_exibicao("shopee", "shopee") == "Shopee"
+    assert _servico_exibicao("mercado_livre", "Mercado Livre") == "Mercado Livre"
+    assert _servico_exibicao("avulso", "avulso") == "Avulso"
+    assert _servico_exibicao("mercado_livre", None) == "Mercado Livre"
+
+
+def test_confirmar_sem_gravacao_retorna_itens_gravados_vazio():
+    from datetime import date
+
+    db = MagicMock()
+    db.scalar.side_effect = [
+        SimpleNamespace(shopee=1, ml=1, avulso=1),  # BasePreco
+        SimpleNamespace(valor=0),  # Owner
+        None,  # ColetaExecucao (empty path)
+    ]
+    user = SimpleNamespace(id=1, username="op")
+    with patch("coleta_import_service.exigir_modo"), patch(
+        "coleta_import_service.resolve_campos_ativos", return_value=[]
+    ), patch(
+        "coleta_import_service.classificar_linhas",
+        return_value={
+            "linhas": [{"acao": ACAO_PULAR, "servico_key": "shopee", "pacote": "BR1"}],
+            "total_pular": 1,
+            "total_erro": 0,
+            "total_flex": 0,
+            "total_shopee": 0,
+            "total_avulso": 0,
+            "total_importar": 0,
+            "enderecos_completos": 0,
+            "enderecos_incompletos": 0,
+        },
+    ), patch(
+        "coleta_import_service.obter_totais_por_nome_base",
+        return_value={"total": 0, "shopee": 0, "mercado_livre": 0, "avulso": 0},
+    ), patch(
+        "coleta_import_service.resolver_base",
+        side_effect=HTTPException(status_code=404, detail="base"),
+    ):
+        result = confirmar_importacao(
+            db,
+            current_user=user,
+            sub_base="SB1",
+            base_nome="BASE A",
+            data_operacao=date(2026, 12, 14),
+            linhas=[{"acao": ACAO_PULAR, "pacote": "BR1"}],
+        )
+    assert result["itens_gravados"] == []
+    assert result["id_saidas"] == []
+    assert result["inseridos"] == 0
