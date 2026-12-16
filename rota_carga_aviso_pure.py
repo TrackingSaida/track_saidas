@@ -18,28 +18,18 @@ def mensagem_digest_rota(
     peer = (peer_label or "").strip()
     label = _codigo_label(codigo)
     if tipo == "rota_pedido_saiu":
-        if count == 1 and peer:
-            return (
-                "Pedido saiu da carga",
-                f"O pedido {label} foi para {peer}",
-                {"count": count, "codigo": label, "peer_nome": peer, "sentido": "saiu"},
-            )
+        # peer_label = autor (quem tirou); destino não entra no texto (produto).
+        quem = peer or "A operação"
         if count == 1:
             return (
                 "Pedido saiu da carga",
-                f"O pedido {label} saiu da sua carga",
-                {"count": count, "codigo": label, "sentido": "saiu"},
-            )
-        if peer:
-            return (
-                "Pedidos saíram da carga",
-                f"{count} pedidos foram para {peer}",
-                {"count": count, "peer_nome": peer, "sentido": "saiu"},
+                f"{quem} removeu o pedido {label} da sua carga",
+                {"count": count, "codigo": label, "peer_nome": quem, "sentido": "saiu"},
             )
         return (
             "Pedidos saíram da carga",
-            f"{count} pedidos saíram da sua carga",
-            {"count": count, "sentido": "saiu"},
+            f"{quem} removeu {count} pedidos da sua carga",
+            {"count": count, "peer_nome": quem, "sentido": "saiu"},
         )
     quem = peer or "A operação"
     if count == 1:
