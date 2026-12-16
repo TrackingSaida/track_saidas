@@ -18,6 +18,7 @@ from coleta_import_service import (
     ACAO_ERRO,
     ACAO_IMPORTAR,
     ACAO_PULAR,
+    ERRO_POTENCIAL_AVULSO,
     _servico_exibicao,
     classificar_linhas,
     classificar_pacote,
@@ -46,14 +47,14 @@ def test_classificar_pacote_shopee_e_flex():
     assert codigo == "48805217320"
 
 
-def test_classificar_pacote_desconhecido_vira_avulso():
+def test_classificar_pacote_desconhecido_key_avulso():
     codigo, key, exib = classificar_pacote("XYZ123456789")
     assert codigo is None
     assert key == "avulso"
     assert exib == "XYZ123456789"
 
 
-def test_classificar_pacote_rte_e_avulso_gerado_mantem_codigo():
+def test_classificar_pacote_rte_e_avulso_gerado_key_avulso():
     codigo, key, exib = classificar_pacote("RTE123456789012")
     assert key == "avulso"
     assert codigo == "RTE123456789012"
@@ -65,8 +66,7 @@ def test_classificar_pacote_rte_e_avulso_gerado_mantem_codigo():
     assert exib == "AVULSO-ABC-0001"
 
 
-def test_classificar_pacote_telefone_mantem_codigo():
-    # Telefone BR reconhecido pelo normalizador deve ir para lookup, não gerar AVULSO-*.
+def test_classificar_pacote_telefone_key_avulso():
     codigo, key, exib = classificar_pacote("11987654321")
     assert key == "avulso"
     assert codigo is not None
@@ -174,98 +174,58 @@ def test_classificar_linhas_pula_duplicado_no_arquivo():
     assert result["linhas"][1]["acao"] == ACAO_PULAR
 
 
-def test_classificar_linhas_avulso_sem_campo_pacote_erro():
+def test_classificar_linhas_nao_marketplace_vira_erro_potencial_avulso():
     db = MagicMock()
     db.scalars.return_value.all.return_value = []
-    campo = SimpleNamespace(
-        chave="cliente",
-        label="Cliente",
-        tipo="texto",
-        obrigatorio=False,
-        usar_na_identificacao=True,
-    )
-    with patch("coleta_import_service.resolve_campos_ativos", return_value=[campo]), patch(
-        "coleta_import_service.separar_endereco",
-        return_value=SimpleNamespace(
-            as_dict=lambda: {"completo": False, "cep": "", "endereco_formatado": ""},
-            cep="",
-            completo=False,
-        ),
-    ):
-        result = classificar_linhas(
-            db,
-            sub_base="SB1",
-            base_nome="BASE A",
-            linhas=[{"pacote": "XYZ999", "endereco": "", "cliente": "Fulano"}],
-            consultar_cep=False,
-        )
-    assert result["linhas"][0]["acao"] == ACAO_ERRO
-    assert "pacote" in (result["linhas"][0]["motivo"] or "").lower()
-
-
-def test_classificar_linhas_avulso_com_campo_pacote():
-    db = MagicMock()
-    db.scalars.return_value.all.return_value = []
-    campos = [
-        SimpleNamespace(
-            id=1,
-            chave="pacotes_planilha",
-            label="Pacotes (planilha)",
-            tipo="texto",
-            obrigatorio=True,
-            usar_na_identificacao=True,
-            opcoes_json=None,
-        ),
-        SimpleNamespace(
-            id=2,
-            chave="cliente",
-            label="Cliente",
-            tipo="texto",
-            obrigatorio=False,
-            usar_na_identificacao=True,
-            opcoes_json=None,
-        ),
-        SimpleNamespace(
-            id=3,
-            chave="cep",
-            label="CEP",
-            tipo="cep",
-            obrigatorio=False,
-            usar_na_identificacao=True,
-            opcoes_json=None,
-        ),
-    ]
-    with patch("coleta_import_service.resolve_campos_ativos", return_value=campos), patch(
-        "coleta_import_service.separar_endereco",
-        return_value=SimpleNamespace(
-            as_dict=lambda: {
-                "completo": True,
-                "cep": "01310-100",
-                "endereco_formatado": "Rua X, 1",
-            },
-            cep="01310-100",
-            completo=True,
-        ),
-    ):
+    with patch("coleta_import_service.separar_endereco") as sep:
         result = classificar_linhas(
             db,
             sub_base="SB1",
             base_nome="BASE A",
             linhas=[
-                {
-                    "pacote": "XYZ999",
-                    "endereco": "Rua X 1 Centro Sao Paulo - SP 01310100",
-                    "cliente": "Maria",
-                }
+                {"pacote": "XYZ999", "endereco": "Rua X 1", "cliente": "Maria"},
+                {"pacote": "RTE123456789012", "endereco": "", "cliente": ""},
+                {"pacote": "11987654321", "endereco": "", "cliente": ""},
             ],
             consultar_cep=False,
         )
-    row = result["linhas"][0]
-    assert row["acao"] == ACAO_IMPORTAR
-    assert row["servico_key"] == "avulso"
-    assert row["campos_avulso"]["pacotes_planilha"] == "XYZ999"
-    assert row["campos_avulso"]["cliente"] == "Maria"
-    assert row["campos_avulso"]["cep"] == "01310-100"
+    # Não deve consultar CEP para potenciais avulsos.
+    sep.assert_not_called()
+    assert result["total_importar"] == 0
+    assert result["total_erro"] == 3
+    assert result["total_erro_potencial_avulso"] == 3
+    assert len(result["erros_potencial_avulso"]) == 3
+    for row in result["linhas"]:
+        assert row["acao"] == ACAO_ERRO
+        assert row["erro_tipo"] == ERRO_POTENCIAL_AVULSO
+        assert "avulso" in (row["motivo"] or "").lower()
+
+
+def test_classificar_linhas_progress_callback():
+    db = MagicMock()
+    db.scalars.return_value.all.return_value = []
+    ticks = []
+    with patch(
+        "coleta_import_service.separar_endereco",
+        return_value=SimpleNamespace(
+            as_dict=lambda: {"completo": True, "cep": "08570-790", "endereco_formatado": "x"},
+            cep="08570-790",
+            completo=True,
+        ),
+    ):
+        classificar_linhas(
+            db,
+            sub_base="SB1",
+            base_nome="BASE A",
+            linhas=[
+                {"pacote": "BR2605028160169", "endereco": "Rua A", "cliente": "A"},
+                {"pacote": "48805217320", "endereco": "Rua B", "cliente": "B"},
+            ],
+            consultar_cep=False,
+            on_progress=lambda done, total: ticks.append((done, total)),
+        )
+    assert ticks
+    assert ticks[-1] == (2, 2)
 
 
 def test_servico_exibicao_canonico():
@@ -318,3 +278,37 @@ def test_confirmar_sem_gravacao_retorna_itens_gravados_vazio():
     assert result["itens_gravados"] == []
     assert result["id_saidas"] == []
     assert result["inseridos"] == 0
+
+
+def test_preview_job_isolamento_por_usuario():
+    from coleta_import_preview_jobs import create_preview_job, get_preview_job, _jobs, _lock
+
+    csv_text = (
+        "Pacote,Endereço,Cliente\n"
+        "BR2605028160169,Rua A 1 Cidade - SP 08570790,A\n"
+    )
+    content = csv_text.encode("utf-8")
+
+    with patch("coleta_import_preview_jobs.preview_importacao", return_value={"total_linhas": 1}):
+        job_id = create_preview_job(
+            user_id=10,
+            sub_base="SB1",
+            base_nome="BASE A",
+            content=content,
+            filename="x.csv",
+        )
+        # Aguarda thread marcar running/done
+        import time
+
+        for _ in range(50):
+            job = get_preview_job(job_id=job_id, user_id=10, sub_base="SB1")
+            if job and job.status in ("done", "error"):
+                break
+            time.sleep(0.02)
+
+    assert get_preview_job(job_id=job_id, user_id=10, sub_base="SB1") is not None
+    assert get_preview_job(job_id=job_id, user_id=99, sub_base="SB1") is None
+    assert get_preview_job(job_id=job_id, user_id=10, sub_base="OUTRA") is None
+
+    with _lock:
+        _jobs.pop(job_id, None)
