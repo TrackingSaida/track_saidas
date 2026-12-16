@@ -252,8 +252,15 @@ def avisar_pedido_saiu_da_rota(
 
         destino_nome = _nome_motoboy(db, motoboy_destino_id)
         ator_nome = _nome_user(db, ator_user_id) or _nome_motoboy(db, ator_motoboy_id)
-        peer_key = f"m:{int(motoboy_destino_id)}" if motoboy_destino_id is not None else "sem"
-        peer_label = destino_nome
+        quem = (ator_nome or "").strip() or "A operação"
+        # Digest/inbox agrupam pelo autor (texto só com quem removeu).
+        if ator_user_id is not None:
+            peer_key = f"u:{int(ator_user_id)}"
+        elif ator_motoboy_id is not None:
+            peer_key = f"m:{int(ator_motoboy_id)}"
+        else:
+            peer_key = f"a:{quem}"
+        peer_label = quem
         codigo_limpo = (codigo or "").strip() or (
             str(id_saida) if id_saida is not None else None
         )
@@ -267,7 +274,7 @@ def avisar_pedido_saiu_da_rota(
             peer_nome=destino_nome,
             peer_motoboy_id=motoboy_destino_id,
             ator_user_id=ator_user_id,
-            ator_nome=ator_nome,
+            ator_nome=ator_nome or quem,
             sentido="saiu",
         )
         from push_notification_service import enqueue_rota_carga_digest
@@ -287,11 +294,7 @@ def avisar_pedido_saiu_da_rota(
             peer_label=peer_label,
         )
         label = codigo_limpo or "pedido"
-        body = (
-            f"O pedido {label} foi para {destino_nome}"
-            if destino_nome
-            else f"O pedido {label} saiu da sua carga"
-        )
+        body = f"{quem} removeu o pedido {label} da sua carga"
         registrar_item(
             db,
             motoboy_id=int(motoboy_origem_id),
@@ -303,7 +306,7 @@ def avisar_pedido_saiu_da_rota(
             ref_id=int(id_saida) if id_saida is not None else None,
             codigo=codigo_limpo,
             id_saida=id_saida,
-            peer_nome=destino_nome,
+            peer_nome=quem,
         )
         return True
 

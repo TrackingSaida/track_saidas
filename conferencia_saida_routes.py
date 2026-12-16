@@ -37,6 +37,7 @@ from saida_sessao_service import (
     carregar_sessao_no_escopo,
     finalizar_sessao,
     fluxo_confirmacao_ativo,
+    obter_sessao_aberta,
     recuperar_sessao_aberta_staff,
     visoes_conferencia_sessao,
 )
@@ -347,6 +348,22 @@ def confirmar_leitura(
     fluxo_sessao = fluxo_confirmacao_ativo(db, sub_base)
     if fluxo_sessao:
         try:
+            # Só notifica na transição ABERTA → FINALIZADA (evita double-notify em retry).
+            if body.sessao_id is not None:
+                sessao_prev = db.scalar(
+                    select(SaidaSessao).where(
+                        SaidaSessao.id == int(body.sessao_id),
+                        SaidaSessao.sub_base == sub_base,
+                        SaidaSessao.motoboy_id == int(body.motoboy_id),
+                    )
+                )
+            else:
+                sessao_prev = obter_sessao_aberta(
+                    db, sub_base=sub_base, motoboy_id=int(body.motoboy_id)
+                )
+            era_aberta = bool(
+                sessao_prev is not None and getattr(sessao_prev, "estado", None) == "ABERTA"
+            )
             sessao = finalizar_sessao(
                 db,
                 sub_base=sub_base,
@@ -369,6 +386,41 @@ def confirmar_leitura(
             db.commit()
             db.refresh(sessao)
             db.refresh(row)
+            # Push Pacote atribuído só no Finalizar (bip em AGUARDANDO não notifica).
+            if era_aberta:
+                try:
+                    from saida_transferencia_service import notificar_atribuicao_staff
+
+                    saidas_sessao = list(
+                        db.scalars(
+                            select(Saida)
+                            .join(
+                                SaidaSessaoItem,
+                                SaidaSessaoItem.id_saida == Saida.id_saida,
+                            )
+                            .where(
+                                SaidaSessaoItem.sessao_id == int(sessao.id),
+                                SaidaSessaoItem.ativo_operacional.is_(True),
+                                Saida.sub_base == sub_base,
+                                Saida.motoboy_id == int(body.motoboy_id),
+                            )
+                            .order_by(SaidaSessaoItem.id)
+                        ).all()
+                    )
+                    for saida_item in saidas_sessao:
+                        notificar_atribuicao_staff(
+                            db,
+                            sub_base=sub_base,
+                            saida=saida_item,
+                            autor_user_id=int(current_user.id),
+                            motoboy_destino_id=int(body.motoboy_id),
+                        )
+                    if saidas_sessao:
+                        db.commit()
+                except Exception:
+                    db.rollback()
+                    # Finalizar já commitou; falha de push não reverte a sessão.
+                    pass
         except HTTPException:
             db.rollback()
             raise
