@@ -900,40 +900,51 @@ def registrar_coleta_em_lote(
 # Importação por planilha (CSV/XLSX) — preview → confirmar → geocode
 # ============================================================
 
-@router.post("/import/preview")
+@router.post("/import/preview", status_code=202)
 async def preview_import_coletas(
     base: str = Query(..., min_length=1),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Analisa CSV/XLSX sem gravar. Base já selecionada na tela de coleta."""
-    import anyio
-
-    from coleta_import_service import preview_importacao, read_upload
-    from db import SessionLocal
+    """Inicia análise assíncrona do CSV/XLSX. Poll em GET /import/preview/{job_id}."""
+    from coleta_import_preview_jobs import create_preview_job
+    from coleta_import_service import read_upload
 
     sub_base = _sub_base_from_token_or_422(current_user)
     exigir_modo(db, sub_base, "codigo")
     content, filename = await read_upload(file)
     base_nome = base.strip()
+    user_id = int(getattr(current_user, "id", 0) or 0)
+    if not user_id:
+        raise HTTPException(401, "Usuário inválido.")
+    job_id = create_preview_job(
+        user_id=user_id,
+        sub_base=sub_base,
+        base_nome=base_nome,
+        content=content,
+        filename=filename,
+    )
+    return {"job_id": job_id}
 
-    def _run_preview():
-        # Sessão própria no thread — Session do request não é thread-safe.
-        thread_db = SessionLocal()
-        try:
-            return preview_importacao(
-                thread_db,
-                sub_base=sub_base,
-                base_nome=base_nome,
-                content=content,
-                filename=filename,
-            )
-        finally:
-            thread_db.close()
 
-    # CEP/lookup sincronos: fora do event loop para não travar o worker.
-    return await anyio.to_thread.run_sync(_run_preview)
+@router.get("/import/preview/{job_id}")
+def preview_import_coletas_status(
+    job_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Progresso e resultado do preview assíncrono."""
+    from coleta_import_preview_jobs import snapshot_preview_job
+
+    sub_base = _sub_base_from_token_or_422(current_user)
+    # Garante mesmo modo da tela de coleta.
+    exigir_modo(db, sub_base, "codigo")
+    user_id = int(getattr(current_user, "id", 0) or 0)
+    snap = snapshot_preview_job(job_id=job_id, user_id=user_id, sub_base=sub_base)
+    if not snap:
+        raise HTTPException(404, "Análise não encontrada ou expirada. Analise novamente.")
+    return snap
 
 
 @router.post("/import/confirmar")
