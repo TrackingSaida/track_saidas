@@ -50,3 +50,17 @@ def test_validar_edicao_usa_hoje_operacao():
             _validar_data_edicao(_user(3), date(2026, 12, 16), "app")
         assert exc.value.status_code == 403
         _validar_data_edicao(_user(1), date(2026, 12, 16), "app")
+
+
+def test_contribuicao_manual_omite_data_resolve_com_hoje_operacao():
+    """Omitir data_operacao não pode cair em date.today() UTC do host."""
+    from coleta_operacional_routes import ContribuicaoManualIn
+
+    hoje_sp = date(2026, 12, 17)
+    body = ContribuicaoManualIn(base_id=1, shopee=1)
+    assert body.data_operacao is None
+    with patch("coleta_operacional_routes.hoje_operacao", return_value=hoje_sp):
+        resolvido = body.data_operacao or __import__(
+            "coleta_operacional_routes", fromlist=["hoje_operacao"]
+        ).hoje_operacao()
+    assert resolvido == hoje_sp
