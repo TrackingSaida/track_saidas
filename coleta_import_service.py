@@ -24,7 +24,12 @@ from avulso_campos_service import (
     validate_campos_payload,
 )
 from codigo_normalizer import canonicalize_servico, normalize_codigo
-from coleta_import_address import EnderecoSeparado, separar_endereco
+from coleta_import_address import (
+    EnderecoSeparado,
+    extrair_cep_do_texto,
+    prefetch_ceps,
+    separar_endereco,
+)
 from coleta_leituras_service import obter_totais_por_nome_base
 from coleta_operacional_service import agregar_leitura, exigir_modo, resolver_base
 from geocode_utils import geocode_address_strict
@@ -358,10 +363,38 @@ def classificar_linhas(
 ) -> Dict[str, Any]:
     base_key = (base_nome or "").strip().upper()
     total = len(linhas)
+    cep_offset = 0
+    bar_total = max(total, 1)
 
     def _progress(done: int) -> None:
         if on_progress:
-            on_progress(done, total)
+            on_progress(min(int(done), bar_total), bar_total)
+
+    # Prefetch paralelo de CEPs únicos (marketplace) antes do loop — ViaCEP em lote, não serial.
+    # Barra = CEPs pendentes + linhas (prefetch não deixa a UI em 0% parado).
+    if consultar_cep:
+        ceps_unicos: List[str] = []
+        for raw in linhas:
+            pacote = (raw.get("pacote") or "").strip()
+            endereco = (raw.get("endereco") or "").strip()
+            if not pacote or not endereco:
+                continue
+            _, serv_key, _ = classificar_pacote(pacote)
+            if serv_key not in ("shopee", "mercado_livre"):
+                continue
+            cep = extrair_cep_do_texto(endereco)
+            if cep:
+                ceps_unicos.append(cep)
+        if ceps_unicos:
+
+            def _on_cep_progress(done: int, cep_total: int) -> None:
+                nonlocal bar_total
+                bar_total = max(cep_total + total, 1)
+                _progress(done)
+
+            pending = prefetch_ceps(ceps_unicos, on_progress=_on_cep_progress) or 0
+            cep_offset = int(pending)
+            bar_total = max(cep_offset + total, 1)
 
     # 1ª passada: só Shopee/Flex importam; demais → erro potencial_avulso (sem CEP).
     preview_rows: List[Dict[str, Any]] = []
@@ -388,11 +421,12 @@ def classificar_linhas(
             "endereco": None,
             "campos_avulso": None,
         }
+        line_done = cep_offset + i + 1
         if not pacote:
             row["motivo"] = "Pacote vazio."
             preview_rows.append(row)
             if (i + 1) % 10 == 0:
-                _progress(i + 1)
+                _progress(line_done)
             continue
 
         codigo, serv_key, codigo_exib = classificar_pacote(pacote)
@@ -409,7 +443,7 @@ def classificar_linhas(
             row["codigo"] = codigo
             preview_rows.append(row)
             if (i + 1) % 10 == 0:
-                _progress(i + 1)
+                _progress(line_done)
             continue
 
         dedupe_key = codigo.upper() if codigo else f"MKT::{codigo_exib}".upper()
@@ -418,11 +452,16 @@ def classificar_linhas(
             row["motivo"] = f"Repetido no arquivo (linha {seen_file[dedupe_key]})."
             preview_rows.append(row)
             if (i + 1) % 10 == 0:
-                _progress(i + 1)
+                _progress(line_done)
             continue
         seen_file[dedupe_key] = idx
 
-        end = separar_endereco(endereco, consultar=consultar_cep) if endereco else EnderecoSeparado()
+        # consultar=True: cache já quente do prefetch; ViaCEP corrige cidade/bairro.
+        end = (
+            separar_endereco(endereco, consultar=consultar_cep)
+            if endereco
+            else EnderecoSeparado()
+        )
         row["endereco"] = end.as_dict() if endereco else None
         row["codigo"] = codigo
         if codigo:
@@ -430,14 +469,17 @@ def classificar_linhas(
         row["acao"] = ACAO_IMPORTAR
         preview_rows.append(row)
         if (i + 1) % 10 == 0:
-            _progress(i + 1)
+            _progress(line_done)
 
     # lookup existentes
     existing_by_codigo: Dict[str, Saida] = {}
     uniq_codes = sorted({c for c in codigos_lookup if c})
     # Evita barra em 100% antes do lookup no banco.
     if total > 0:
-        _progress(min(total, max(1, total - 1)) if uniq_codes else total)
+        pre_lookup = cep_offset + (
+            min(total, max(1, total - 1)) if uniq_codes else total
+        )
+        _progress(pre_lookup)
     if uniq_codes:
         for i in range(0, len(uniq_codes), 500):
             chunk = uniq_codes[i : i + 500]
@@ -504,7 +546,7 @@ def classificar_linhas(
         if r.get("endereco_raw") and not (r.get("endereco") or {}).get("completo")
     )
 
-    _progress(total)
+    _progress(bar_total)
 
     return {
         "total_linhas": len(preview_rows),

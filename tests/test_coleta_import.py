@@ -14,7 +14,7 @@ import pytest
 from fastapi import HTTPException
 from openpyxl import Workbook
 
-from coleta_import_address import separar_endereco
+from coleta_import_address import clear_cep_cache, prefetch_ceps, separar_endereco
 from coleta_import_service import (
     ACAO_ERRO,
     ACAO_IMPORTAR,
@@ -105,7 +105,7 @@ def test_separar_endereco_com_cep_mock():
             "uf": "SP",
             "fonte": "viacep",
         },
-    ):
+    ) as mock_cep:
         end = separar_endereco(
             "Rua Guaíra 319 Jardim Santa Helena Itaquaquecetuba - SP 08570790",
             consultar=True,
@@ -116,6 +116,84 @@ def test_separar_endereco_com_cep_mock():
     assert end.cidade == "Itaquaquecetuba"
     assert end.estado == "SP"
     assert end.cep == "08570-790"
+    assert end.completo is True
+    mock_cep.assert_called_once()
+
+
+def test_separar_endereco_sem_consultar_usa_heuristica():
+    with patch("coleta_import_address.consultar_cep") as mock_cep:
+        end = separar_endereco(
+            "Rua Guaíra 319 Jardim Santa Helena Itaquaquecetuba - SP 08570790",
+            consultar=False,
+        )
+    assert end.completo is True
+    assert end.cidade == "Itaquaquecetuba"
+    assert end.bairro == "Jardim Santa Helena"
+    mock_cep.assert_not_called()
+
+
+def test_separar_endereco_cep_corrige_cidade_composta():
+    """ViaCEP prevalece sobre heurística (São José dos Campos)."""
+    with patch(
+        "coleta_import_address.consultar_cep",
+        return_value={
+            "cep": "12220000",
+            "logradouro": "Rua A",
+            "bairro": "Vila Bella",
+            "localidade": "São José dos Campos",
+            "uf": "SP",
+            "fonte": "viacep",
+        },
+    ):
+        end = separar_endereco(
+            "Rua A 100 Vila Bella São José dos Campos - SP 12220000",
+            consultar=True,
+        )
+    assert end.cidade == "São José dos Campos"
+    assert end.bairro == "Vila Bella"
+    assert end.completo is True
+
+
+def test_guess_sao_jose_dos_campos_sem_cep():
+    from coleta_import_address import _guess_bairro_cidade
+
+    bairro, cidade = _guess_bairro_cidade("Vila Bella São José dos Campos")
+    assert cidade == "São José dos Campos"
+    assert bairro == "Vila Bella"
+
+
+def test_guess_rio_de_janeiro_nao_engole_bairro():
+    from coleta_import_address import _guess_bairro_cidade
+
+    bairro, cidade = _guess_bairro_cidade("Centro Rio de Janeiro")
+    assert cidade == "Rio de Janeiro"
+    assert bairro == "Centro"
+
+
+def test_guess_sao_bernardo_do_campo():
+    from coleta_import_address import _guess_bairro_cidade
+
+    bairro, cidade = _guess_bairro_cidade("Assunção São Bernardo do Campo")
+    assert cidade == "São Bernardo do Campo"
+    assert bairro == "Assunção"
+
+
+def test_separar_endereco_incompleto_consulta_cep():
+    with patch(
+        "coleta_import_address.consultar_cep",
+        return_value={
+            "cep": "01310100",
+            "logradouro": "Avenida Paulista",
+            "bairro": "Bela Vista",
+            "localidade": "São Paulo",
+            "uf": "SP",
+            "fonte": "viacep",
+        },
+    ) as mock_cep:
+        end = separar_endereco("Av Paulista 1000 - SP 01310100", consultar=True)
+    mock_cep.assert_called_once()
+    assert end.cidade == "São Paulo"
+    assert end.bairro == "Bela Vista"
     assert end.completo is True
 
 
@@ -137,7 +215,81 @@ def test_separar_endereco_numero_letra():
         )
     assert end.numero == "18-A"
     assert end.bairro == "Jardim Amaral"
+    assert end.cidade == "Itaquaquecetuba"
     assert end.completo is True
+
+
+def test_prefetch_ceps_preenche_cache():
+    clear_cep_cache()
+    calls = []
+
+    def _fake_consultar(cep, timeout=None, **_kwargs):
+        digits = str(cep or "").replace("-", "")
+        calls.append(digits)
+        return {
+            "cep": digits,
+            "logradouro": "Rua X",
+            "bairro": "Bairro",
+            "localidade": "Cidade",
+            "uf": "SP",
+            "fonte": "viacep",
+        }
+
+    ticks = []
+    with patch("coleta_import_address.consultar_cep", side_effect=_fake_consultar):
+        n = prefetch_ceps(
+            ["01310-100", "01310100", "08570-790"],
+            on_progress=lambda done, total: ticks.append((done, total)),
+        )
+    assert n == 2  # únicos
+    assert sorted(calls) == ["01310100", "08570790"]
+    assert ticks[0] == (0, 2)
+    assert ticks[-1] == (2, 2)
+    clear_cep_cache()
+
+
+def test_classificar_linhas_prefetch_ceps_unicos():
+    db = MagicMock()
+    db.scalars.return_value.all.return_value = []
+    prefetched = []
+
+    def _fake_prefetch(ceps, **kwargs):
+        prefetched.extend(list(ceps))
+        return len(set(ceps))
+
+    with patch("coleta_import_service.prefetch_ceps", side_effect=_fake_prefetch), patch(
+        "coleta_import_service.separar_endereco",
+        return_value=SimpleNamespace(
+            completo=True,
+            cep="08570-790",
+            as_dict=lambda: {"completo": True, "cep": "08570-790"},
+        ),
+    ):
+        result = classificar_linhas(
+            db,
+            sub_base="SB1",
+            base_nome="BASE A",
+            linhas=[
+                {
+                    "pacote": "BR2605028160169",
+                    "endereco": "Rua A 1 Cidade - SP 08570790",
+                    "cliente": "A",
+                },
+                {
+                    "pacote": "48805217320",
+                    "endereco": "Av B 2 - SP 01310100",
+                    "cliente": "B",
+                },
+                {
+                    "pacote": "BR2605028160170",
+                    "endereco": "Rua C 3 - SP 08570790",
+                    "cliente": "C",
+                },
+            ],
+            consultar_cep=True,
+        )
+    assert result["total_importar"] == 3
+    assert sorted(set(prefetched)) == ["01310100", "08570790"]
 
 
 def test_classificar_linhas_pula_duplicado_no_arquivo():
