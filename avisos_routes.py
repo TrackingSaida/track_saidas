@@ -146,6 +146,16 @@ class UnreadCountOut(BaseModel):
     unread_count: int
 
 
+class MarcarTodosLidosOut(BaseModel):
+    ok: bool = True
+    marked: int = 0
+
+
+class LimparInboxOut(BaseModel):
+    ok: bool = True
+    removed: int = 0
+
+
 def _check_rate_limit(db: Session, *, sub_base: str, user_id: int) -> None:
     since = datetime.utcnow() - timedelta(hours=1)
     recent = db.scalar(
@@ -462,7 +472,7 @@ def listar_avisos_motoboy(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_motoboy_avisos),
 ):
-    """Feed unificado: inbox (7 dias) + comunicados da base ainda sem espelho."""
+    """Feed unificado: inbox (2 dias) + comunicados da base ainda sem espelho."""
     from motoboy_inbox_service import REF_AVISO, listar_inbox
 
     motoboy_id = _require_motoboy(current_user)
@@ -476,12 +486,14 @@ def listar_avisos_motoboy(
     out = [_inbox_row_to_out(i) for i in inbox]
 
     # Cutover: comunicados recentes ainda não gravados na inbox.
+    # Só não-lidos: após Limpar/marcar lido, não reaparecem no feed.
     rows = db.execute(
         select(AvisoBase, AvisoDestinatario)
         .join(AvisoDestinatario, AvisoDestinatario.aviso_id == AvisoBase.id)
         .where(
             AvisoBase.sub_base == sub_base,
             AvisoDestinatario.motoboy_id == motoboy_id,
+            AvisoDestinatario.lido_em.is_(None),
             AvisoBase.criado_em >= _aviso_ttl_cutoff(),
         )
         .order_by(AvisoBase.criado_em.desc())
@@ -498,8 +510,8 @@ def listar_avisos_motoboy(
                 mensagem=a.mensagem,
                 prioridade=a.prioridade,
                 criado_em=a.criado_em,
-                lido=d.lido_em is not None,
-                lido_em=d.lido_em,
+                lido=False,
+                lido_em=None,
                 kind=kind,
                 source="aviso",
                 ref_tipo=REF_AVISO,
@@ -613,6 +625,32 @@ def marcar_inbox_lido(
             dest.lido_em = datetime.utcnow()
             db.commit()
     return {"ok": True}
+
+
+@mobile_router.post("/marcar-todos-lidos", response_model=MarcarTodosLidosOut)
+def marcar_todos_avisos_lidos(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_motoboy_avisos),
+):
+    from motoboy_inbox_service import marcar_todos_lidos
+
+    motoboy_id = _require_motoboy(current_user)
+    sub_base = _require_sub_base(current_user)
+    marked = marcar_todos_lidos(db, motoboy_id=motoboy_id, sub_base=sub_base)
+    return MarcarTodosLidosOut(ok=True, marked=int(marked))
+
+
+@mobile_router.post("/limpar", response_model=LimparInboxOut)
+def limpar_avisos_motoboy(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_motoboy_avisos),
+):
+    from motoboy_inbox_service import limpar_inbox
+
+    motoboy_id = _require_motoboy(current_user)
+    sub_base = _require_sub_base(current_user)
+    removed = limpar_inbox(db, motoboy_id=motoboy_id, sub_base=sub_base)
+    return LimparInboxOut(ok=True, removed=int(removed))
 
 
 @mobile_router.get("/{aviso_id}", response_model=AvisoMotoboyOut)

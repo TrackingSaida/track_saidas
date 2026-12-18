@@ -411,6 +411,8 @@ def notificar_atribuicao_pacote(
         quem = (autor or "Operação").strip() or "Operação"
         sid = int(saida.id_saida)
         sufixo = dedupe_suffix or quem
+        # Timestamp na chave: novo ciclo (reatribuir/remover de novo) pode reenviar push.
+        ciclo_ts = int(datetime.utcnow().timestamp())
         if motoboy_origem_id is not None and (
             motoboy_destino_id is None or int(motoboy_origem_id) != int(motoboy_destino_id)
         ):
@@ -429,7 +431,7 @@ def notificar_atribuicao_pacote(
                     "acao": "removido_da_carga",
                     "autor": quem,
                 },
-                chave_dedupe=f"pacote_removido_carga:{sid}:{motoboy_origem_id}:{sufixo}",
+                chave_dedupe=f"pacote_removido_carga:{sid}:{motoboy_origem_id}:{sufixo}:{ciclo_ts}",
             )
             registrar_item(
                 db,
@@ -460,7 +462,7 @@ def notificar_atribuicao_pacote(
                     "acao": "atribuido",
                     "autor": quem,
                 },
-                chave_dedupe=f"pacotes_atribuidos:{sid}:{motoboy_destino_id}:{sufixo}",
+                chave_dedupe=f"pacotes_atribuidos:{sid}:{motoboy_destino_id}:{sufixo}:{ciclo_ts}",
             )
             registrar_item(
                 db,
