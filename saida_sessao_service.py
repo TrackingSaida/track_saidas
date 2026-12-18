@@ -383,11 +383,26 @@ def totais_operacionais_motoboy_dia(
     motoboy_id: int,
     data_ref: Optional[date] = None,
 ) -> dict:
-    """Totais vivos do motoboy no dia: sessões aberta+finalizada, ou legado sem sessão."""
+    """Totais vivos do motoboy no dia: sessões aberta+finalizada, ou legado sem sessão.
+
+    Também devolve `itens_dia` (id/código/serviço) alinhado a `total_dia`, para o mobile
+    listar remoções mesmo sem sessão ABERTA.
+    """
     dia = data_ref or _hoje_operacional()
     fora = {s.upper() for s in STATUS_FORA_DA_VISAO_OPERACIONAL}
     shopee = ml = avulso = 0
     vistos: set[int] = set()
+    itens_dia: list[dict] = []
+
+    def _append_item(sid: int, codigo: Optional[str], servico: Optional[str]) -> None:
+        code = (codigo or "").strip() or f"#{sid}"
+        itens_dia.append(
+            {
+                "id_saida": sid,
+                "codigo": code,
+                "servico": (servico or "").strip() or None,
+            }
+        )
 
     # Lazy: evita import circular com conferencia_saida_service.
     from conferencia_saida_service import (
@@ -409,7 +424,12 @@ def totais_operacionais_motoboy_dia(
         ]
         if sessao_ids:
             rows = db.execute(
-                select(SaidaSessaoItem.id_saida, Saida.servico, Saida.status)
+                select(
+                    SaidaSessaoItem.id_saida,
+                    Saida.codigo,
+                    Saida.servico,
+                    Saida.status,
+                )
                 .join(Saida, Saida.id_saida == SaidaSessaoItem.id_saida)
                 .join(SaidaSessao, SaidaSessao.id == SaidaSessaoItem.sessao_id)
                 .where(
@@ -419,13 +439,14 @@ def totais_operacionais_motoboy_dia(
                     Saida.motoboy_id == int(motoboy_id),
                 )
             ).all()
-            for id_saida, servico, status in rows:
+            for id_saida, codigo, servico, status in rows:
                 sid = int(id_saida)
                 if sid in vistos:
                     continue
                 if (status or "").strip().upper() in fora:
                     continue
                 vistos.add(sid)
+                _append_item(sid, codigo, servico)
                 bucket = _bucket(servico)
                 if bucket == "shopee":
                     shopee += 1
@@ -444,6 +465,7 @@ def totais_operacionais_motoboy_dia(
             if (saida.status or "").strip().upper() in fora:
                 continue
             vistos.add(sid)
+            _append_item(sid, getattr(saida, "codigo", None), getattr(saida, "servico", None))
             bucket = _bucket(saida.servico)
             if bucket == "shopee":
                 shopee += 1
@@ -456,12 +478,19 @@ def totais_operacionais_motoboy_dia(
             db, sub_base=sub_base, motoboy_id=int(motoboy_id), data_ref=dia
         )
         shopee, ml, avulso = somar_servicos_saidas(saidas)
+        for saida in saidas:
+            sid = int(saida.id_saida)
+            if sid in vistos:
+                continue
+            vistos.add(sid)
+            _append_item(sid, getattr(saida, "codigo", None), getattr(saida, "servico", None))
 
     return {
         "total_dia": shopee + ml + avulso,
         "shopee_dia": shopee,
         "ml_dia": ml,
         "avulso_dia": avulso,
+        "itens_dia": itens_dia,
     }
 
 

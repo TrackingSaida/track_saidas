@@ -133,6 +133,12 @@ class ConfirmarLeituraOut(BaseModel):
     fluxo_confirmacao_ativo: bool = False
 
 
+class ItemDiaSessaoOut(BaseModel):
+    id_saida: int
+    codigo: str = ""
+    servico: Optional[str] = None
+
+
 class SessaoAbertaOut(BaseModel):
     fluxo_confirmacao_ativo: bool
     sessao_id: Optional[int] = None
@@ -145,6 +151,8 @@ class SessaoAbertaOut(BaseModel):
     shopee_dia: int = 0
     ml_dia: int = 0
     avulso_dia: int = 0
+    # Pacotes do dia (mesma base de total_dia) para listar remoção sem sessão ABERTA.
+    itens_dia: List[ItemDiaSessaoOut] = Field(default_factory=list)
 
 
 def _require_staff(user: User) -> None:

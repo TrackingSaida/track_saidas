@@ -384,6 +384,38 @@ def test_incluir_saida_grava_data_ref_do_dia_civil_sp():
         totais = totais_operacionais_motoboy_dia(db, sub_base="base-a", motoboy_id=10)
     assert sessao.data_ref == date(2026, 12, 16)
     assert totais["total_dia"] == 1
+    assert len(totais["itens_dia"]) == 1
+    assert totais["itens_dia"][0]["codigo"] == "BR-TZ"
+
+
+def test_sessao_finalizada_ainda_retorna_itens_dia_para_remocao():
+    """Sem sessão ABERTA, GET sessão ainda lista pacotes do dia (Leituras/Remover no app)."""
+    db = _sqlite()
+    _base(db, flag=True)
+    a = _saida(db, "BR-REM1", "Shopee")
+    b = _saida(db, "BR-REM2", "Mercado Livre")
+    incluir_saida_na_sessao(
+        db, saida=a, sub_base="base-a", motoboy_id=10, user_id=1, flag_ja_validada=True
+    )
+    sessao = incluir_saida_na_sessao(
+        db, saida=b, sub_base="base-a", motoboy_id=10, user_id=1, flag_ja_validada=True
+    )
+    finalizar_sessao(
+        db,
+        sub_base="base-a",
+        motoboy_id=10,
+        user_id=1,
+        sessao_id=int(sessao.id),
+        versao_esperada=int(sessao.versao),
+    )
+    vista = recuperar_sessao_aberta_staff(db, sub_base="base-a", motoboy_id=10)
+    assert vista["sessao_id"] is None
+    assert vista["sessao_total"] == 0
+    assert vista["saida_ids"] == []
+    assert vista["total_dia"] == 2
+    assert len(vista["itens_dia"]) == 2
+    codigos = {i["codigo"] for i in vista["itens_dia"]}
+    assert codigos == {"BR-REM1", "BR-REM2"}
 
 
 def test_virada_dia_finaliza_sessao_aberta_com_itens_e_abre_nova():
