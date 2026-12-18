@@ -38,8 +38,10 @@ from models import ConferenciaSaida, Saida, SaidaHistorico, SaidaSessao, SaidaSe
 from saida_sessao_service import (
     _travar,
     carregar_sessao_no_escopo,
+    encerrar_sessao_aberta_outro_dia,
     finalizar_sessao,
     fluxo_confirmacao_ativo,
+    hoje_operacional,
     recuperar_sessao_aberta_staff,
     visoes_conferencia_sessao,
 )
@@ -348,8 +350,12 @@ def confirmar_leitura(
         raise HTTPException(403, "Sub-base não definida.")
     _require_flag(db, current_user, sub_base)
 
+    # Body define o dia da conferência/listagem; a virada de sessão usa o dia SP do servidor.
+    data_ref = body.data_ref
+    hoje_op = hoje_operacional()
     fluxo_sessao = fluxo_confirmacao_ativo(db, sub_base)
     staff_sem_sessao = False
+    houve_virada = False
     if fluxo_sessao:
         from saida_sessao_service import obter_sessao_aberta
 
@@ -377,15 +383,33 @@ def confirmar_leitura(
             sessao_aberta = obter_sessao_aberta(
                 db, sub_base=sub_base, motoboy_id=int(body.motoboy_id)
             )
+        # ABERTA de outro dia civil SP: encerra; commit só nos retornos deste handler.
+        if sessao_aberta is not None and sessao_aberta.data_ref != hoje_op:
+            encerrar_sessao_aberta_outro_dia(
+                db, sessao_aberta, user_id=int(current_user.id)
+            )
+            houve_virada = True
+            sessao_aberta = None
         staff_sem_sessao = sessao_aberta is None and eh_staff_operacao
         if not staff_sem_sessao:
+            # Coletador sem ABERTA do dia: persiste virada antes do 422/404.
+            if sessao_aberta is None:
+                if houve_virada:
+                    db.commit()
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "code": "SEM_LEITURAS",
+                        "message": "Não há leitura em aberto deste motoboy para hoje.",
+                    },
+                )
             try:
                 sessao = finalizar_sessao(
                     db,
                     sub_base=sub_base,
                     motoboy_id=int(body.motoboy_id),
                     user_id=int(current_user.id),
-                    sessao_id=body.sessao_id,
+                    sessao_id=int(sessao_aberta.id),
                     versao_esperada=body.versao,
                 )
                 if sessao.estado != "FINALIZADA":
@@ -436,13 +460,15 @@ def confirmar_leitura(
         db,
         sub_base=sub_base,
         motoboy_id=int(body.motoboy_id),
-        data_ref=body.data_ref,
+        data_ref=data_ref,
     )
     qtd = len(saidas)
     if body.qtd is not None and int(body.qtd) > qtd:
         # Client pode informar qtd da sessão; nunca ultrapassa o operacional do dia.
         qtd = max(qtd, 0)
     if qtd <= 0:
+        if houve_virada:
+            db.commit()
         raise HTTPException(
             status_code=422,
             detail={
@@ -464,16 +490,18 @@ def confirmar_leitura(
             select(ConferenciaSaida).where(
                 ConferenciaSaida.sub_base == sub_base,
                 ConferenciaSaida.motoboy_id == int(body.motoboy_id),
-                ConferenciaSaida.data_ref == body.data_ref,
+                ConferenciaSaida.data_ref == data_ref,
                 ConferenciaSaida.sessao_id.isnot(None),
             )
         ).all()
         if confs_sessao:
+            if houve_virada:
+                db.commit()
             status_grupo = status_agrupado_conferencia([r.status for r in confs_sessao])
             return ConfirmarLeituraOut(
                 motoboy_id=int(body.motoboy_id),
                 motoboy_nome=nome,
-                data_ref=body.data_ref,
+                data_ref=data_ref,
                 status=status_grupo,
                 qtd_no_momento=total_vivo,
                 sum_shopee=shopee,
@@ -489,7 +517,7 @@ def confirmar_leitura(
             db,
             sub_base=sub_base,
             motoboy_id=int(body.motoboy_id),
-            data_ref=body.data_ref,
+            data_ref=data_ref,
             qtd=qtd,
         )
         if row is None:
@@ -515,7 +543,7 @@ def confirmar_leitura(
                 body=f"Reconferir do {nome}",
                 data={
                     "motoboy_id": int(body.motoboy_id),
-                    "data_ref": body.data_ref.isoformat(),
+                    "data_ref": data_ref.isoformat(),
                     "sub_base": sub_base,
                 },
             )
@@ -525,7 +553,7 @@ def confirmar_leitura(
     return ConfirmarLeituraOut(
         motoboy_id=int(body.motoboy_id),
         motoboy_nome=nome,
-        data_ref=body.data_ref,
+        data_ref=data_ref,
         status=row.status,
         qtd_no_momento=int(row.qtd_no_momento or qtd),
         sum_shopee=shopee,

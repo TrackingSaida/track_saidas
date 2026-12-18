@@ -1,8 +1,12 @@
 """PRD-012 Fase 3: contratos de sessão, idempotência e gates."""
 from __future__ import annotations
 
+import os
 import sys
 import types
+
+os.environ.setdefault("DATABASE_URL", "postgresql://pytest:pytest@localhost/pytest")
+os.environ.setdefault("SECRET_KEY", "test-secret")
 
 try:
     import boto3  # noqa: F401
@@ -66,6 +70,7 @@ from saida_sessao_service import (
     confirmar_sessoes_motoboy,
     exigir_confirmacao_saidas,
     finalizar_sessao,
+    hoje_operacional,
     incluir_saida_na_sessao,
     recuperar_sessao_aberta_staff,
 )
@@ -217,7 +222,7 @@ def test_confirmar_leitura_finaliza_e_nao_declara_saida():
     out = confirmar_leitura(
         ConfirmarLeituraBody(
             motoboy_id=10,
-            data_ref=date.today(),
+            data_ref=hoje_operacional(),
             sessao_id=int(sessao.id),
             versao=int(sessao.versao),
         ),
@@ -235,7 +240,7 @@ def test_confirmar_leitura_staff_sem_sessao_usa_conferencia_do_dia():
     """Staff atribui SAIU_PARA_ENTREGA sem sessão; Finalizar cria conferência do dia."""
     db = _sqlite()
     _base(db, flag=True)
-    hoje = date.today()
+    hoje = hoje_operacional()
     saida = _saida(db, "BR11", status="SAIU_PARA_ENTREGA")
     saida.data = hoje
     saida.timestamp = datetime.combine(hoje, datetime.min.time())
@@ -279,7 +284,7 @@ def test_confirmar_leitura_coletador_sem_sessao_retorna_404():
     )()
     with pytest.raises(HTTPException) as exc:
         confirmar_leitura(
-            ConfirmarLeituraBody(motoboy_id=10, data_ref=date.today(), qtd=1),
+            ConfirmarLeituraBody(motoboy_id=10, data_ref=hoje_operacional(), qtd=1),
             db,
             coletador,
         )
@@ -291,7 +296,7 @@ def test_confirmar_leitura_staff_nao_reabre_dia_ja_conferido_por_sessao():
     """Staff sem sessão não cria linha legada que rebaixa dia conferido por sessão."""
     db = _sqlite()
     _base(db, flag=True)
-    hoje = date.today()
+    hoje = hoje_operacional()
     da_sessao = _saida(db, "BR13", status="AGUARDANDO_CONFIRMACAO_SAIDA")
     da_sessao.data = hoje
     da_sessao.timestamp = datetime.combine(hoje, datetime.min.time())
@@ -344,7 +349,7 @@ def test_totais_dia_contam_saiu_fora_de_sessao_com_flag():
 
     db = _sqlite()
     _base(db, flag=True)
-    hoje = date.today()
+    hoje = hoje_operacional()
     saida = _saida(db, "BR15", status="SAIU_PARA_ENTREGA")
     saida.data = hoje
     saida.timestamp = datetime.combine(hoje, datetime.min.time())
@@ -450,7 +455,7 @@ def test_gates_rejeitam_nao_confirmado_com_sessoes_e_quantidade():
             db,
             motoboy_id=10,
             sub_base="base-a",
-            ref_date=date.today(),
+            ref_date=hoje_operacional(),
             ordem=ids,
         )
     assert _detail(preparacao)["quantidade"] == 1
