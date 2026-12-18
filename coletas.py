@@ -18,6 +18,7 @@ from models import Coleta, Entregador, BasePreco, User, Saida, Owner, BaseFecham
 from models import OwnerCobrancaItem, SaidaHistorico, SaidaDetail, Motoboy
 from leitura_manual_auth import ensure_lancar_avulso_allowed
 from saidas_routes import _gerar_codigo_avulso, _normalizar_label_avulso
+from coleta_a_coletar_service import hoje_operacao
 from coleta_operacional_service import (
     agregar_leitura,
     atualizar_status_execucao,
@@ -286,10 +287,11 @@ def _resolver_data_operacao_leitura(user: User, data_operacao: Optional[date]) -
     - Passado: somente roles 0–2.
     - Futuro: rejeitado.
     """
-    dia = data_operacao or date.today()
-    if dia > date.today():
+    hoje = hoje_operacao()
+    dia = data_operacao or hoje
+    if dia > hoje:
         raise HTTPException(422, "Não é permitido lançar coleta em data futura.")
-    if dia < date.today() and _role_int(user) not in (0, 1, 2):
+    if dia < hoje and _role_int(user) not in (0, 1, 2):
         raise HTTPException(403, "O usuário pode lançar coleta somente no dia atual.")
     return dia
 
@@ -462,7 +464,7 @@ def registrar_coleta_em_lote(
         sub_base, entregador_nome, username_entregador, entregador_id = _resolve_entregador_info(db, current_user)
 
     # Retroativo: bloqueia se o dia já está em fechamento gerado.
-    if data_operacao < date.today():
+    if data_operacao < hoje_operacao():
         from coleta_operacional_routes import _garantir_nao_fechado
         from coleta_operacional_service import resolver_executor as _resolver_executor_op
         _, motoboy_id_chk = _resolver_executor_op(db, current_user)
@@ -959,7 +961,7 @@ def confirmar_import_coletas(
     sub_base = _sub_base_from_token_or_422(current_user)
     exigir_modo(db, sub_base, "codigo")
     data_operacao = _resolver_data_operacao_leitura(current_user, payload.data_operacao)
-    if data_operacao < date.today():
+    if data_operacao < hoje_operacao():
         from coleta_operacional_routes import _garantir_nao_fechado
         from coleta_operacional_service import resolver_executor as _resolver_executor_op
 
@@ -1259,7 +1261,7 @@ def criar_coleta_manual(
     _require_coleta_manual_permitida(db, sub_base)
     role_raw = getattr(current_user, "role", -1)
     role = int(role_raw) if role_raw is not None else -1
-    if role not in (0, 1, 2) and payload.data != date.today():
+    if role not in (0, 1, 2) and payload.data != hoje_operacao():
         raise HTTPException(403, "O usuário pode lançar coleta somente no dia atual.")
 
     base_norm = payload.base.strip()
@@ -1420,7 +1422,7 @@ def atualizar_coleta_manual(
     if role not in (0, 1, 2):
         if not participante_atual or participante_atual.user_id != current_user.id:
             raise HTTPException(403, "Você só pode editar seu próprio lançamento.")
-        if coleta.timestamp.date() != date.today():
+        if coleta.timestamp.date() != hoje_operacao():
             raise HTTPException(403, "O usuário pode editar somente a coleta do dia atual.")
     from coleta_operacional_routes import _garantir_nao_fechado
     _garantir_nao_fechado(
