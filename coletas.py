@@ -949,14 +949,14 @@ def preview_import_coletas_status(
     return snap
 
 
-@router.post("/import/confirmar")
+@router.post("/import/confirmar", status_code=202)
 def confirmar_import_coletas(
     payload: ColetaImportConfirmIn,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Grava pacotes válidos do preview e devolve ids para geocode em lotes."""
-    from coleta_import_service import confirmar_importacao
+    """Inicia gravação assíncrona. Poll em GET /import/confirmar/{job_id}."""
+    from coleta_import_confirm_jobs import create_confirm_job
 
     sub_base = _sub_base_from_token_or_422(current_user)
     exigir_modo(db, sub_base, "codigo")
@@ -973,21 +973,35 @@ def confirmar_import_coletas(
             data_operacao=data_operacao,
             motoboy_id=motoboy_id_chk,
         )
-    try:
-        return confirmar_importacao(
-            db,
-            current_user=current_user,
-            sub_base=sub_base,
-            base_nome=payload.base.strip(),
-            data_operacao=data_operacao,
-            linhas=payload.linhas,
-        )
-    except HTTPException:
-        db.rollback()
-        raise
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(500, f"Falha ao confirmar importação: {e}")
+    user_id = int(getattr(current_user, "id", 0) or 0)
+    if not user_id:
+        raise HTTPException(401, "Usuário inválido.")
+    job_id = create_confirm_job(
+        user_id=user_id,
+        sub_base=sub_base,
+        base_nome=payload.base.strip(),
+        data_operacao=data_operacao,
+        linhas=list(payload.linhas or []),
+    )
+    return {"job_id": job_id}
+
+
+@router.get("/import/confirmar/{job_id}")
+def confirmar_import_coletas_status(
+    job_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Progresso e resultado da confirmação assíncrona."""
+    from coleta_import_confirm_jobs import snapshot_confirm_job
+
+    sub_base = _sub_base_from_token_or_422(current_user)
+    exigir_modo(db, sub_base, "codigo")
+    user_id = int(getattr(current_user, "id", 0) or 0)
+    snap = snapshot_confirm_job(job_id=job_id, user_id=user_id, sub_base=sub_base)
+    if not snap:
+        raise HTTPException(404, "Confirmação não encontrada ou expirada. Tente novamente.")
+    return snap
 
 
 @router.post("/import/geocode")
