@@ -1,6 +1,10 @@
 """Constantes e contrato mínimo da inbox unificada."""
 from __future__ import annotations
 
+import os
+
+os.environ.setdefault("DATABASE_URL", "postgresql://pytest:pytest@localhost/pytest")
+
 import motoboy_inbox_service as inbox
 
 
