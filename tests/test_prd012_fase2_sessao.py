@@ -1,14 +1,18 @@
 """PRD-012 Fase 2: sessão na leitura, finalização, conferência e Ação."""
 from __future__ import annotations
 
+import os
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
+from unittest.mock import patch
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import create_engine, select
 from sqlalchemy.dialects import sqlite
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.schema import CreateTable
+
+os.environ.setdefault("DATABASE_URL", "postgresql://pytest:pytest@localhost/pytest")
 
 from models import (
     ConferenciaSaida,
@@ -30,12 +34,19 @@ from saida_operacional_pure import (
     status_aguardando_confirmacao_saida,
 )
 from saida_sessao_service import (
+    ESTADO_CANCELADA,
+    ESTADO_FINALIZADA,
     MOTIVO_SEM_ITENS_VALIDOS,
+    MOTIVO_VIRADA_DIA_OPERACIONAL,
+    _hoje_operacional,
     aplicar_nova_saida_mesmo_entregador,
     finalizar_sessao,
     incluir_saida_na_sessao,
     invalidar_vinculo_operacional,
     localizar_sessao_do_item,
+    obter_ou_criar_sessao_aberta,
+    recuperar_sessao_aberta_staff,
+    totais_operacionais_motoboy_dia,
     visoes_conferencia_sessao,
 )
 from saidas_listar_service import build_operacional_ctx_from_historico_rows
@@ -338,3 +349,105 @@ def test_nova_saida_com_flag_abre_vinculo_novo_e_sem_flag_mantem_legado():
         localizar_sessao_do_item(db, id_saida=legado.id_saida, sub_base="base-a", motoboy_id=10)
         is None
     )
+
+def test_hoje_operacional_usa_sao_paulo_apos_21h():
+    # 16/12 21:10 SP == 17/12 00:10 UTC — date.today() no servidor UTC cairia no dia 17.
+    agora_utc = datetime(2026, 12, 17, 0, 10, 0, tzinfo=timezone.utc)
+
+    class _FakeDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return agora_utc.astimezone(tz) if tz is not None else agora_utc.replace(tzinfo=None)
+
+    with patch("saida_sessao_service.datetime", _FakeDateTime):
+        assert agora_utc.date() == date(2026, 12, 17)
+        assert _hoje_operacional() == date(2026, 12, 16)
+
+
+def test_incluir_saida_grava_data_ref_do_dia_civil_sp():
+    db = _sqlite()
+    _base(db, flag=True)
+    saida = _saida(db, "BR-TZ")
+    with patch("saida_sessao_service._hoje_operacional", return_value=date(2026, 12, 16)):
+        sessao = incluir_saida_na_sessao(
+            db, saida=saida, sub_base="base-a", motoboy_id=10, user_id=1, flag_ja_validada=True
+        )
+        totais = totais_operacionais_motoboy_dia(db, sub_base="base-a", motoboy_id=10)
+    assert sessao.data_ref == date(2026, 12, 16)
+    assert totais["total_dia"] == 1
+
+
+def test_virada_dia_finaliza_sessao_aberta_com_itens_e_abre_nova():
+    db = _sqlite()
+    _base(db, flag=True)
+    saida = _saida(db, "BR-VIRADA")
+    ontem = date(2026, 12, 16)
+    hoje = date(2026, 12, 17)
+    with patch("saida_sessao_service._hoje_operacional", return_value=ontem):
+        antiga = incluir_saida_na_sessao(
+            db, saida=saida, sub_base="base-a", motoboy_id=10, user_id=1, flag_ja_validada=True
+        )
+    assert antiga.data_ref == ontem
+
+    with patch("saida_sessao_service._hoje_operacional", return_value=hoje):
+        vista = recuperar_sessao_aberta_staff(db, sub_base="base-a", motoboy_id=10)
+        assert vista["sessao_id"] is None
+        assert vista["total_dia"] == 0
+
+        nova = obter_ou_criar_sessao_aberta(
+            db, sub_base="base-a", motoboy_id=10, data_ref=hoje, user_id=1
+        )
+        totais = totais_operacionais_motoboy_dia(db, sub_base="base-a", motoboy_id=10)
+
+    db.refresh(antiga)
+    assert antiga.estado == ESTADO_FINALIZADA
+    assert int(nova.id) != int(antiga.id)
+    assert nova.data_ref == hoje
+    assert nova.estado == "ABERTA"
+    assert totais["total_dia"] == 0  # item ficou no lote finalizado de ontem
+
+
+def test_virada_dia_cancela_sessao_aberta_vazia():
+    db = _sqlite()
+    _base(db, flag=True)
+    ontem = date(2026, 12, 16)
+    hoje = date(2026, 12, 17)
+    vazia = obter_ou_criar_sessao_aberta(
+        db, sub_base="base-a", motoboy_id=10, data_ref=ontem, user_id=1
+    )
+    nova = obter_ou_criar_sessao_aberta(
+        db, sub_base="base-a", motoboy_id=10, data_ref=hoje, user_id=1
+    )
+    db.refresh(vazia)
+    assert vazia.estado == ESTADO_CANCELADA
+    assert vazia.motivo_cancelamento == MOTIVO_VIRADA_DIA_OPERACIONAL
+    assert nova.data_ref == hoje
+    assert int(nova.id) != int(vazia.id)
+
+
+def test_releitura_nao_reusa_sessao_aberta_de_outro_dia():
+    db = _sqlite()
+    _base(db, flag=True)
+    saida = _saida(db, "BR-RELEITURA-DIA")
+    ontem = date(2026, 12, 16)
+    hoje = date(2026, 12, 17)
+    with patch("saida_sessao_service._hoje_operacional", return_value=ontem):
+        antiga = incluir_saida_na_sessao(
+            db, saida=saida, sub_base="base-a", motoboy_id=10, user_id=1, flag_ja_validada=True
+        )
+    with patch("saida_sessao_service._hoje_operacional", return_value=hoje):
+        nova = incluir_saida_na_sessao(
+            db, saida=saida, sub_base="base-a", motoboy_id=10, user_id=1, flag_ja_validada=True
+        )
+    db.refresh(antiga)
+    assert antiga.estado == ESTADO_CANCELADA  # item invalidado; sessão ficou sem ativos
+    assert int(nova.id) != int(antiga.id)
+    assert nova.data_ref == hoje
+    ativos = db.scalars(
+        select(SaidaSessaoItem).where(
+            SaidaSessaoItem.id_saida == saida.id_saida,
+            SaidaSessaoItem.ativo_operacional.is_(True),
+        )
+    ).all()
+    assert len(ativos) == 1
+    assert int(ativos[0].sessao_id) == int(nova.id)
