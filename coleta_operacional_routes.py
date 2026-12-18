@@ -118,9 +118,10 @@ def _exigir_coleta_habilitada(db: Session, sub_base: str) -> str:
 
 def _validar_data_edicao(current_user: User, data_operacao: date, origem_cliente: str) -> None:
     """Dia passado: somente root/admin/operador (0–2). Web e app permitidos."""
-    if data_operacao > date.today():
+    hoje = hoje_operacao()
+    if data_operacao > hoje:
         raise HTTPException(422, "Não é permitido lançar coleta em data futura.")
-    if data_operacao == date.today():
+    if data_operacao == hoje:
         return
     if not _admin(current_user):
         raise HTTPException(403, "O usuário pode alterar somente coletas do dia atual.")
@@ -335,7 +336,7 @@ def _participantes_resumo(
                 "sem_volume": bool(item.sem_volume),
                 "valor_total": str(valor),
                 "pode_editar": (
-                    (item.user_id == current_user.id and execucao.data_operacao == date.today())
+                    (item.user_id == current_user.id and execucao.data_operacao == hoje_operacao())
                     or is_root
                 )
                 and modo in ("coleta_manual", "ambos"),
@@ -370,7 +371,7 @@ def _serializar_execucao(execucao: ColetaExecucao, current_user: User, participa
                 status=getattr(p, "status", "finalizado"),
                 versao=p.versao,
                 total=_quantidade_total(p),
-                pode_editar=(p.user_id == current_user.id and execucao.data_operacao == date.today())
+                pode_editar=(p.user_id == current_user.id and execucao.data_operacao == hoje_operacao())
                 or is_root,
             )
         )
@@ -738,10 +739,11 @@ def iniciar_coleta(
     exigir_modo(db, sub_base, body.metodo)
     base = resolver_base(db, sub_base, base_id=base_id)
     executor, motoboy_id = resolver_executor(db, current_user)
-    data_operacao = body.data_operacao or date.today()
-    if data_operacao > date.today():
+    hoje = hoje_operacao()
+    data_operacao = body.data_operacao or hoje
+    if data_operacao > hoje:
         raise HTTPException(422, "Não é permitido iniciar coleta em data futura.")
-    retroativo = data_operacao < date.today()
+    retroativo = data_operacao < hoje
     if retroativo and not _admin(current_user):
         raise HTTPException(403, "O usuário pode iniciar coleta somente no dia atual.")
     if retroativo:
