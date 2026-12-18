@@ -99,8 +99,12 @@ def consultar_cep(
 
     if not isinstance(data, dict):
         with _CEP_CACHE_LOCK:
+            # Não sobrescrever sucesso de outra thread com None.
+            existing = _CEP_CACHE.get(digits)
+            if existing is not None:
+                return existing
             _CEP_CACHE[digits] = None
-        return None
+            return None
     out = {
         "cep": digits,
         "logradouro": str(data.get("logradouro") or "").strip(),
@@ -478,17 +482,29 @@ def extrair_cep_do_texto(texto: str) -> str:
     return cep if len(cep) == 8 else ""
 
 
-def endereco_precisa_cep(end: EnderecoSeparado) -> bool:
-    """True quando o parse local ficou incompleto e ainda há CEP para consultar."""
-    if end.completo:
+def _cidade_ambigua_para_cep(end: EnderecoSeparado) -> bool:
+    """Completo pela heurística, mas cidade parece fragmento (ex.: Vila + Nova)."""
+    cidade_toks = [t for t in (end.cidade or "").split() if t]
+    if len(cidade_toks) != 1:
         return False
-    return len(normalize_cep(end.cep)) == 8
+    c = _norm(cidade_toks[0])
+    # Prefixo/sufixo típico de cidade composta BR — sozinho é suspeito.
+    return c in _SUFIXOS_CIDADE_2 or c in _PREFIXOS_CIDADE
+
+
+def endereco_precisa_cep(end: EnderecoSeparado) -> bool:
+    """True quando vale consultar ViaCEP (incompleto ou cidade ambígua)."""
+    if len(normalize_cep(end.cep)) != 8:
+        return False
+    if not end.completo:
+        return True
+    return _cidade_ambigua_para_cep(end)
 
 
 def separar_endereco(texto: str, *, consultar: bool = True) -> EnderecoSeparado:
     """Separa endereço em linha única no padrão LogManager.
 
-    Com consultar=True: ViaCEP só se o parse local ficar incompleto (híbrido).
+    Com consultar=True: ViaCEP se incompleto ou cidade ambígua (híbrido).
     Prefetch no import aquece o cache desses CEPs. GET /cep da API não usa este caminho.
     """
     out = EnderecoSeparado()
@@ -517,7 +533,7 @@ def separar_endereco(texto: str, *, consultar: bool = True) -> EnderecoSeparado:
 
     _marcar_completo(out)
 
-    # Híbrido: HTTP só quando incompleto (cache hit após prefetch seletivo).
+    # Híbrido: HTTP se incompleto ou cidade ambígua (cache hit após prefetch).
     if consultar and endereco_precisa_cep(out):
         info = consultar_cep(
             cep, timeout=CEP_IMPORT_TIMEOUT_SEC, fallback_brasilapi=False

@@ -180,6 +180,55 @@ def test_separar_endereco_incompleto_consulta_cep():
     assert end.completo is True
 
 
+def test_separar_endereco_cidade_ambigua_consulta_cep():
+    """'Vila Nova' vira cidade=Nova (ambígua) — força ViaCEP mesmo 'completo'."""
+    with patch(
+        "coleta_import_address.consultar_cep",
+        return_value={
+            "cep": "11010100",
+            "logradouro": "Rua X",
+            "bairro": "Vila Nova",
+            "localidade": "Santos",
+            "uf": "SP",
+            "fonte": "viacep",
+        },
+    ) as mock_cep:
+        end = separar_endereco("Rua X 10 Vila Nova - SP 11010100", consultar=True)
+    mock_cep.assert_called_once()
+    assert end.cidade == "Santos"
+    assert end.bairro == "Vila Nova"
+    assert end.completo is True
+
+
+def test_consultar_cep_falha_preserva_sucesso_ao_gravar_none():
+    """Falha concurrente não apaga entrada já resolvida."""
+    clear_cep_cache()
+    from coleta_import_address import consultar_cep, _CEP_CACHE, _CEP_CACHE_LOCK
+
+    saved = {
+        "cep": "08570790",
+        "logradouro": "Rua Ok",
+        "bairro": "Bairro",
+        "localidade": "Cidade",
+        "uf": "SP",
+        "fonte": "viacep",
+    }
+
+    def _viacep_fail(digits, timeout=None):
+        # Outra thread gravou sucesso enquanto este fetch falhava.
+        with _CEP_CACHE_LOCK:
+            _CEP_CACHE[digits] = saved
+        return None
+
+    with patch("coleta_import_address._fetch_viacep", side_effect=_viacep_fail), patch(
+        "coleta_import_address._fetch_brasilapi", return_value=None
+    ):
+        got = consultar_cep("08570790", fallback_brasilapi=False)
+    assert got is not None
+    assert got["localidade"] == "Cidade"
+    clear_cep_cache()
+
+
 def test_separar_endereco_numero_letra():
     with patch("coleta_import_address.consultar_cep") as mock_cep:
         end = separar_endereco(
@@ -197,9 +246,13 @@ def test_prefetch_ceps_preenche_cache():
     clear_cep_cache()
     calls = []
 
-    def _fake_consultar(cep, timeout=None, **_kwargs):
+    ticks = []
+    kwargs_seen = []
+
+    def _fake_consultar(cep, timeout=None, **kwargs):
         digits = str(cep or "").replace("-", "")
         calls.append(digits)
+        kwargs_seen.append(kwargs)
         return {
             "cep": digits,
             "logradouro": "Rua X",
@@ -209,7 +262,6 @@ def test_prefetch_ceps_preenche_cache():
             "fonte": "viacep",
         }
 
-    ticks = []
     with patch("coleta_import_address.consultar_cep", side_effect=_fake_consultar):
         n = prefetch_ceps(
             ["01310-100", "01310100", "08570-790"],
@@ -219,6 +271,7 @@ def test_prefetch_ceps_preenche_cache():
     assert sorted(calls) == ["01310100", "08570790"]
     assert ticks[0] == (0, 2)
     assert ticks[-1] == (2, 2)
+    assert all(k.get("fallback_brasilapi") is False for k in kwargs_seen)
     clear_cep_cache()
 
 
