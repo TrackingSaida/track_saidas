@@ -26,6 +26,7 @@ from avulso_campos_service import (
 from codigo_normalizer import canonicalize_servico, normalize_codigo
 from coleta_import_address import (
     EnderecoSeparado,
+    endereco_precisa_cep,
     extrair_cep_do_texto,
     prefetch_ceps,
     separar_endereco,
@@ -370,10 +371,10 @@ def classificar_linhas(
         if on_progress:
             on_progress(min(int(done), bar_total), bar_total)
 
-    # Prefetch paralelo de CEPs únicos (marketplace) antes do loop — ViaCEP em lote, não serial.
+    # Prefetch paralelo só dos CEPs incompletos (marketplace) — híbrido.
     # Barra = CEPs pendentes + linhas (prefetch não deixa a UI em 0% parado).
     if consultar_cep:
-        ceps_unicos: List[str] = []
+        ceps_incompletos: List[str] = []
         for raw in linhas:
             pacote = (raw.get("pacote") or "").strip()
             endereco = (raw.get("endereco") or "").strip()
@@ -382,17 +383,19 @@ def classificar_linhas(
             _, serv_key, _ = classificar_pacote(pacote)
             if serv_key not in ("shopee", "mercado_livre"):
                 continue
-            cep = extrair_cep_do_texto(endereco)
-            if cep:
-                ceps_unicos.append(cep)
-        if ceps_unicos:
+            end_local = separar_endereco(endereco, consultar=False)
+            if endereco_precisa_cep(end_local):
+                cep = extrair_cep_do_texto(endereco)
+                if cep:
+                    ceps_incompletos.append(cep)
+        if ceps_incompletos:
 
             def _on_cep_progress(done: int, cep_total: int) -> None:
                 nonlocal bar_total
                 bar_total = max(cep_total + total, 1)
                 _progress(done)
 
-            pending = prefetch_ceps(ceps_unicos, on_progress=_on_cep_progress) or 0
+            pending = prefetch_ceps(ceps_incompletos, on_progress=_on_cep_progress) or 0
             cep_offset = int(pending)
             bar_total = max(cep_offset + total, 1)
 
@@ -456,7 +459,7 @@ def classificar_linhas(
             continue
         seen_file[dedupe_key] = idx
 
-        # consultar=True: cache já quente do prefetch; ViaCEP corrige cidade/bairro.
+        # consultar=True: híbrido (ViaCEP só se incompleto; cache do prefetch seletivo).
         end = (
             separar_endereco(endereco, consultar=consultar_cep)
             if endereco
