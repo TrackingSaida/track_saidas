@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from typing import Iterable, Optional
 
 from fastapi import HTTPException
@@ -27,7 +28,19 @@ ESTADO_ABERTA = "ABERTA"
 ESTADO_FINALIZADA = "FINALIZADA"
 ESTADO_CANCELADA = "CANCELADA"
 MOTIVO_SEM_ITENS_VALIDOS = "SEM_ITENS_VALIDOS"
+MOTIVO_VIRADA_DIA_OPERACIONAL = "VIRADA_DIA_OPERACIONAL"
 STATUS_FORA_DA_VISAO_OPERACIONAL = {"CANCELADO", "ENCERRADO", "ENCERRADO_SISTEMA"}
+OPERACAO_TZ = ZoneInfo("America/Sao_Paulo")
+
+
+def _hoje_operacional() -> date:
+    """Dia civil da operação em America/Sao_Paulo (não o UTC do processo)."""
+    return datetime.now(OPERACAO_TZ).date()
+
+
+def hoje_operacional() -> date:
+    """Dia civil SP — API pública para rotas/testes (evita date.today() em UTC)."""
+    return _hoje_operacional()
 
 
 def _travar(stmt, db: Session):
@@ -60,6 +73,72 @@ def _cancelar_sessao_sem_itens(sessao: SaidaSessao, now: datetime) -> None:
     sessao.motivo_cancelamento = MOTIVO_SEM_ITENS_VALIDOS
     sessao.atualizada_em = now
     sessao.versao = int(sessao.versao or 0) + 1
+
+
+
+def encerrar_sessao_aberta_outro_dia(
+    db: Session,
+    sessao: SaidaSessao,
+    *,
+    user_id: Optional[int],
+) -> SaidaSessao:
+    """Encerra ABERTA de outro data_ref: finaliza com itens ou cancela se vazia.
+
+    Quando finaliza com itens, dispara o mesmo push Homol de atribuição do Finalizar
+    (confirmar_leitura), para a virada de dia não silenciar a notificação.
+    """
+    if sessao.estado != ESTADO_ABERTA:
+        return sessao
+    itens = _itens_operacionais(db, sessao)
+    if itens:
+        finalizada = finalizar_sessao(
+            db,
+            sub_base=sessao.sub_base,
+            motoboy_id=int(sessao.motoboy_id),
+            user_id=user_id,
+            sessao_id=int(sessao.id),
+        )
+        if finalizada.estado == ESTADO_FINALIZADA:
+            try:
+                from saida_transferencia_service import notificar_atribuicao_staff
+
+                saidas_sessao = list(
+                    db.scalars(
+                        select(Saida)
+                        .join(
+                            SaidaSessaoItem,
+                            SaidaSessaoItem.id_saida == Saida.id_saida,
+                        )
+                        .where(
+                            SaidaSessaoItem.sessao_id == int(finalizada.id),
+                            SaidaSessaoItem.ativo_operacional.is_(True),
+                            Saida.sub_base == finalizada.sub_base,
+                            Saida.motoboy_id == int(finalizada.motoboy_id),
+                        )
+                        .order_by(SaidaSessaoItem.id)
+                    ).all()
+                )
+                for saida_item in saidas_sessao:
+                    notificar_atribuicao_staff(
+                        db,
+                        sub_base=finalizada.sub_base,
+                        saida=saida_item,
+                        autor_user_id=user_id,
+                        motoboy_destino_id=int(finalizada.motoboy_id),
+                    )
+            except Exception:
+                # Virada já persistiu a sessão; falha de push não reverte o encerramento.
+                pass
+        return finalizada
+    now = datetime.utcnow()
+    sessao.estado = ESTADO_CANCELADA
+    sessao.cancelada_em = now
+    sessao.cancelada_por_user_id = user_id
+    sessao.motivo_cancelamento = MOTIVO_VIRADA_DIA_OPERACIONAL
+    sessao.atualizada_em = now
+    sessao.versao = int(sessao.versao or 0) + 1
+    db.flush()
+    return sessao
 
 
 def fluxo_confirmacao_ativo(db: Session, sub_base: str) -> bool:
@@ -156,7 +235,10 @@ def obter_ou_criar_sessao_aberta(
         db, sub_base=sub_base, motoboy_id=motoboy_id, bloquear=True
     )
     if sessao is not None:
-        return sessao
+        if sessao.data_ref == data_ref:
+            return sessao
+        # ABERTA de outro dia civil: libera o unique parcial e abre lote do dia.
+        encerrar_sessao_aberta_outro_dia(db, sessao, user_id=user_id)
     sessao = SaidaSessao(
         owner_id=_owner_id(db, sub_base),
         sub_base=sub_base,
@@ -231,6 +313,7 @@ def incluir_saida_na_sessao(
             db,
         )
     )
+    hoje = _hoje_operacional()
     if existente is not None:
         sessao_existente = db.get(SaidaSessao, existente.sessao_id)
         if (
@@ -238,6 +321,7 @@ def incluir_saida_na_sessao(
             and sessao_existente.estado == ESTADO_ABERTA
             and sessao_existente.sub_base == sub_base
             and int(sessao_existente.motoboy_id) == int(motoboy_id)
+            and sessao_existente.data_ref == hoje
         ):
             return sessao_existente
         invalidar_vinculo_operacional(
@@ -248,7 +332,7 @@ def incluir_saida_na_sessao(
         db,
         sub_base=sub_base,
         motoboy_id=motoboy_id,
-        data_ref=date.today(),
+        data_ref=hoje,
         user_id=user_id,
     )
     db.add(
@@ -336,7 +420,7 @@ def totais_operacionais_motoboy_dia(
     data_ref: Optional[date] = None,
 ) -> dict:
     """Totais vivos do motoboy no dia: sessões aberta+finalizada, ou legado sem sessão."""
-    dia = data_ref or date.today()
+    dia = data_ref or _hoje_operacional()
     fora = {s.upper() for s in STATUS_FORA_DA_VISAO_OPERACIONAL}
     shopee = ml = avulso = 0
     vistos: set[int] = set()
@@ -417,6 +501,9 @@ def recuperar_sessao_aberta_staff(db: Session, *, sub_base: str, motoboy_id: int
             **totais_dia,
         }
     sessao = obter_sessao_aberta(db, sub_base=sub_base, motoboy_id=int(motoboy_id))
+    # GET não muta: sessão ABERTA de outro dia não aparece como "em aberto" hoje.
+    if sessao is not None and sessao.data_ref != _hoje_operacional():
+        sessao = None
     if not sessao_no_escopo(db, sessao, sub_base=sub_base):
         return {
             "fluxo_confirmacao_ativo": True,
