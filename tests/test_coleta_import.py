@@ -80,11 +80,26 @@ def test_ler_csv_logmanager():
         "48805217320,Rua Guaira 319 Jardim Santa Helena Itaquaquecetuba - SP 08570790,Thalis Silva,EM ROTA,ENTREGUE,2026-12-12\n"
         "BR2605028160169,Rua Itatiba 71 Jardim do Carmo Itaquaquecetuba - SP 08577670,Aguinaldo,EM ROTA,EM ROTA,2026-12-12\n"
     )
-    rows = ler_linhas_arquivo(csv_text.encode("utf-8"), "log.csv")
+    rows, ignoradas = ler_linhas_arquivo(csv_text.encode("utf-8"), "log.csv")
     assert len(rows) == 2
+    assert ignoradas == 0
     assert rows[0]["pacote"] == "48805217320"
     assert "Itaquaquecetuba" in rows[0]["endereco"]
     assert rows[0]["cliente"] == "Thalis Silva"
+
+
+def test_ler_csv_conta_linhas_vazias_ignoradas():
+    csv_text = (
+        "Pacote,Endereço,Cliente\n"
+        "BR2605028160169,Rua A 1 Centro Itaquaquecetuba - SP 08570790,A\n"
+        ",,\n"
+        "   ,  ,  \n"
+        "BR2605028160170,Rua B 2 Centro Itaquaquecetuba - SP 08570790,B\n"
+        ",,\n"
+    )
+    rows, ignoradas = ler_linhas_arquivo(csv_text.encode("utf-8"), "log.csv")
+    assert len(rows) == 2
+    assert ignoradas == 3
 
 
 def test_ler_xlsx_exige_pacote():

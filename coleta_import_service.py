@@ -137,8 +137,13 @@ def _mapear_cabecalhos(headers: Sequence[Any]) -> Dict[str, int]:
     return mapping
 
 
-def ler_linhas_arquivo(content: bytes, filename: str = "") -> List[Dict[str, str]]:
-    """Lê CSV ou XLSX e devolve linhas com pacote/endereco/cliente."""
+def ler_linhas_arquivo(
+    content: bytes, filename: str = ""
+) -> Tuple[List[Dict[str, str]], int]:
+    """Lê CSV ou XLSX.
+
+    Retorna (linhas úteis, quantidade de linhas ignoradas por vazias / sem campos).
+    """
     if not content:
         raise HTTPException(status_code=400, detail="Arquivo vazio.")
     name = (filename or "").lower()
@@ -153,7 +158,7 @@ def ler_linhas_arquivo(content: bytes, filename: str = "") -> List[Dict[str, str
         return _ler_xlsx(content)
 
 
-def _ler_csv(content: bytes) -> List[Dict[str, str]]:
+def _ler_csv(content: bytes) -> Tuple[List[Dict[str, str]], int]:
     text = None
     for enc in ("utf-8-sig", "utf-8", "latin-1", "cp1252"):
         try:
@@ -180,8 +185,10 @@ def _ler_csv(content: bytes) -> List[Dict[str, str]]:
         raise HTTPException(status_code=400, detail="Arquivo sem linhas.") from None
     mapping = _mapear_cabecalhos(header)
     out: List[Dict[str, str]] = []
+    ignoradas = 0
     for row in reader:
         if not row or all(not str(c or "").strip() for c in row):
+            ignoradas += 1
             continue
         item = {
             "pacote": _cell_str(row[mapping["pacote"]]) if mapping["pacote"] < len(row) else "",
@@ -189,6 +196,7 @@ def _ler_csv(content: bytes) -> List[Dict[str, str]]:
             "cliente": _cell_str(row[mapping["cliente"]]) if "cliente" in mapping and mapping["cliente"] < len(row) else "",
         }
         if not item["pacote"] and not item["endereco"] and not item["cliente"]:
+            ignoradas += 1
             continue
         out.append(item)
         if len(out) > MAX_LINHAS:
@@ -198,10 +206,10 @@ def _ler_csv(content: bytes) -> List[Dict[str, str]]:
             )
     if not out:
         raise HTTPException(status_code=400, detail="Arquivo sem pacotes para importar.")
-    return out
+    return out, ignoradas
 
 
-def _ler_xlsx(content: bytes) -> List[Dict[str, str]]:
+def _ler_xlsx(content: bytes) -> Tuple[List[Dict[str, str]], int]:
     try:
         wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
     except Exception as exc:
@@ -217,8 +225,10 @@ def _ler_xlsx(content: bytes) -> List[Dict[str, str]]:
         raise HTTPException(status_code=400, detail="Arquivo sem linhas.") from None
     mapping = _mapear_cabecalhos(header or [])
     out: List[Dict[str, str]] = []
+    ignoradas = 0
     for row in rows_iter:
         if not row or all(c is None or str(c).strip() == "" for c in row):
+            ignoradas += 1
             continue
         item = {
             "pacote": _cell_str(row[mapping["pacote"]]) if mapping["pacote"] < len(row) else "",
@@ -226,6 +236,7 @@ def _ler_xlsx(content: bytes) -> List[Dict[str, str]]:
             "cliente": _cell_str(row[mapping["cliente"]]) if "cliente" in mapping and mapping["cliente"] < len(row) else "",
         }
         if not item["pacote"] and not item["endereco"] and not item["cliente"]:
+            ignoradas += 1
             continue
         out.append(item)
         if len(out) > MAX_LINHAS:
@@ -235,7 +246,7 @@ def _ler_xlsx(content: bytes) -> List[Dict[str, str]]:
             )
     if not out:
         raise HTTPException(status_code=400, detail="Arquivo sem pacotes para importar.")
-    return out
+    return out, ignoradas
 
 
 def _match_campo_avulso(cfg: AvulsoCampoConfig) -> Optional[str]:
@@ -553,6 +564,7 @@ def classificar_linhas(
 
     return {
         "total_linhas": len(preview_rows),
+        "linhas_ignoradas_vazias": 0,
         "total_importar": len(importaveis),
         "total_flex": contagem["mercado_livre"],
         "total_shopee": contagem["shopee"],
@@ -576,7 +588,7 @@ def preview_importacao(
     filename: str = "",
     on_progress: Optional[ProgressCallback] = None,
 ) -> Dict[str, Any]:
-    linhas = ler_linhas_arquivo(content, filename)
+    linhas, ignoradas_vazias = ler_linhas_arquivo(content, filename)
     if on_progress:
         on_progress(0, len(linhas))
     result = classificar_linhas(
@@ -588,6 +600,7 @@ def preview_importacao(
         on_progress=on_progress,
     )
     result["base"] = (base_nome or "").strip()
+    result["linhas_ignoradas_vazias"] = int(ignoradas_vazias)
     return result
 
 
