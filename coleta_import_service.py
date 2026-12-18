@@ -612,7 +612,12 @@ def confirmar_importacao(
     base_nome: str,
     data_operacao: date,
     linhas: Sequence[Dict[str, Any]],
+    on_progress: Optional[ProgressCallback] = None,
 ) -> Dict[str, Any]:
+    def _progress(done: int, total: int) -> None:
+        if on_progress:
+            on_progress(int(done), int(total))
+
     exigir_modo(db, sub_base, "codigo")
     base = (base_nome or "").strip()
     if not base:
@@ -661,8 +666,21 @@ def confirmar_importacao(
                 "cliente": str(r.get("cliente") or "").strip(),
             }
         )
+    n_in = max(len(raw_linhas), 1)
+    # Reserva metade do progresso para classificar e metade para gravar (evita % cair).
+    estimated_total = n_in * 2
+    _progress(0, estimated_total)
+
+    def _on_classify(done: int, total: int) -> None:
+        _progress(min(done, n_in), estimated_total)
+
     classified = classificar_linhas(
-        db, sub_base=sub_base, base_nome=base, linhas=raw_linhas, consultar_cep=False
+        db,
+        sub_base=sub_base,
+        base_nome=base,
+        linhas=raw_linhas,
+        consultar_cep=False,
+        on_progress=_on_classify,
     )
     for row in classified["linhas"]:
         pacote_key = str(row.get("pacote") or "").strip().upper()
@@ -681,6 +699,10 @@ def confirmar_importacao(
     geocode_ids: List[int] = []
     avulso_ids: List[int] = []
     avulso_valores_por_saida: Dict[int, Dict[str, str]] = {}
+
+    n_write = len(a_gravar)
+    overall_total = max(estimated_total, n_in + max(n_write, 1))
+    _progress(n_in, overall_total)
 
     if not a_gravar:
         totais = obter_totais_por_nome_base(
@@ -702,6 +724,7 @@ def confirmar_importacao(
                 id_exec_existente = int(exec_existente.id_execucao)
         except HTTPException:
             pass
+        _progress(overall_total, overall_total)
         return {
             "inseridos": 0,
             "adotados": 0,
@@ -753,7 +776,7 @@ def confirmar_importacao(
             motivo_excepcional="importacao_planilha",
         )
 
-    for row in a_gravar:
+    for write_idx, row in enumerate(a_gravar):
         serv_key = row["servico_key"] or "avulso"
         cliente = row.get("cliente")
         endereco = row.get("endereco")
@@ -797,6 +820,7 @@ def confirmar_importacao(
             )
             if endereco and (endereco.get("rua") or endereco.get("endereco_formatado")):
                 geocode_ids.append(int(saida.id_saida))
+            _progress(n_in + write_idx + 1, overall_total)
             continue
 
         # IMPORTAR novo
@@ -860,6 +884,7 @@ def confirmar_importacao(
         )
         if endereco and (endereco.get("rua") or endereco.get("endereco_formatado")):
             geocode_ids.append(int(saida.id_saida))
+        _progress(n_in + write_idx + 1, overall_total)
 
     # persiste campos avulso (mesmo conjunto de valores por saída — pode variar por linha)
     if avulso_valores_por_saida and campos_cfg:
@@ -901,6 +926,7 @@ def confirmar_importacao(
             status_base = "coletado"
 
     db.commit()
+    _progress(overall_total, overall_total)
 
     totais = obter_totais_por_nome_base(
         db, sub_base=sub_base, base_nome=base, data_operacao=data_operacao

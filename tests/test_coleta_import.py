@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import os
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -312,3 +313,230 @@ def test_preview_job_isolamento_por_usuario():
 
     with _lock:
         _jobs.pop(job_id, None)
+
+
+def test_confirm_job_isolamento_e_progresso():
+    from datetime import date
+    import time
+
+    from coleta_import_confirm_jobs import (
+        _jobs,
+        _lock,
+        create_confirm_job,
+        get_confirm_job,
+        snapshot_confirm_job,
+    )
+
+    fake_result = {
+        "inseridos": 0,
+        "adotados": 0,
+        "pulados": 1,
+        "erros": 0,
+        "itens_gravados": [],
+        "id_saidas": [],
+    }
+
+    def _fake_confirm(db, **kwargs):
+        on_progress = kwargs.get("on_progress")
+        if on_progress:
+            on_progress(1, 2)
+            on_progress(2, 2)
+        return fake_result
+
+    mock_db = MagicMock()
+    mock_db.get.return_value = SimpleNamespace(id=10, username="op")
+    mock_db.close = MagicMock()
+
+    with patch("coleta_import_confirm_jobs.SessionLocal", return_value=mock_db), patch(
+        "coleta_import_confirm_jobs.confirmar_importacao", side_effect=_fake_confirm
+    ):
+        job_id = create_confirm_job(
+            user_id=10,
+            sub_base="SB1",
+            base_nome="BASE A",
+            data_operacao=date(2026, 12, 18),
+            linhas=[{"pacote": "BR1", "acao": "importar"}],
+        )
+        for _ in range(50):
+            job = get_confirm_job(job_id=job_id, user_id=10, sub_base="SB1")
+            if job and job.status in ("done", "error"):
+                break
+            time.sleep(0.02)
+
+    snap = snapshot_confirm_job(job_id=job_id, user_id=10, sub_base="SB1")
+    assert snap is not None
+    assert snap["status"] == "done"
+    assert snap["result"]["pulados"] == 1
+    assert snap["done"] >= 1
+    assert get_confirm_job(job_id=job_id, user_id=99, sub_base="SB1") is None
+    assert get_confirm_job(job_id=job_id, user_id=10, sub_base="OUTRA") is None
+
+    with _lock:
+        _jobs.pop(job_id, None)
+
+
+def test_confirm_job_erro_amigavel():
+    from datetime import date
+    import time
+
+    from coleta_import_confirm_jobs import (
+        _jobs,
+        _lock,
+        create_confirm_job,
+        get_confirm_job,
+        snapshot_confirm_job,
+    )
+
+    mock_db = MagicMock()
+    mock_db.get.return_value = SimpleNamespace(id=10, username="op")
+    mock_db.close = MagicMock()
+
+    with patch("coleta_import_confirm_jobs.SessionLocal", return_value=mock_db), patch(
+        "coleta_import_confirm_jobs.confirmar_importacao",
+        side_effect=HTTPException(status_code=400, detail="Base obrigatória."),
+    ):
+        job_id = create_confirm_job(
+            user_id=10,
+            sub_base="SB1",
+            base_nome="BASE A",
+            data_operacao=date(2026, 12, 18),
+            linhas=[],
+        )
+        for _ in range(50):
+            job = get_confirm_job(job_id=job_id, user_id=10, sub_base="SB1")
+            if job and job.status in ("done", "error"):
+                break
+            time.sleep(0.02)
+
+    snap = snapshot_confirm_job(job_id=job_id, user_id=10, sub_base="SB1")
+    assert snap is not None
+    assert snap["status"] == "error"
+    assert snap["message"] == "Base obrigatória."
+    assert "Network Error" not in (snap.get("message") or "")
+
+    with _lock:
+        _jobs.pop(job_id, None)
+
+
+def test_confirmar_importacao_chama_progress():
+    from datetime import date
+
+    db = MagicMock()
+    db.scalar.side_effect = [
+        SimpleNamespace(shopee=1, ml=1, avulso=1),  # BasePreco
+        SimpleNamespace(valor=0),  # Owner
+        None,  # ColetaExecucao (empty path)
+    ]
+    user = SimpleNamespace(id=1, username="op")
+    ticks = []
+    with patch("coleta_import_service.exigir_modo"), patch(
+        "coleta_import_service.resolve_campos_ativos", return_value=[]
+    ), patch(
+        "coleta_import_service.classificar_linhas",
+        side_effect=lambda *a, **k: (
+            k.get("on_progress") and k["on_progress"](1, 1),
+            {
+                "linhas": [{"acao": ACAO_PULAR, "servico_key": "shopee", "pacote": "BR1"}],
+                "total_pular": 1,
+                "total_erro": 0,
+                "total_flex": 0,
+                "total_shopee": 0,
+                "total_avulso": 0,
+                "total_importar": 0,
+                "enderecos_completos": 0,
+                "enderecos_incompletos": 0,
+            },
+        )[1],
+    ), patch(
+        "coleta_import_service.obter_totais_por_nome_base",
+        return_value={"total": 0, "shopee": 0, "mercado_livre": 0, "avulso": 0},
+    ), patch(
+        "coleta_import_service.resolver_base",
+        side_effect=HTTPException(status_code=404, detail="base"),
+    ):
+        confirmar_importacao(
+            db,
+            current_user=user,
+            sub_base="SB1",
+            base_nome="BASE A",
+            data_operacao=date(2026, 12, 14),
+            linhas=[{"acao": ACAO_PULAR, "pacote": "BR1"}],
+            on_progress=lambda done, total: ticks.append((done, total)),
+        )
+    assert ticks
+    assert ticks[0][0] == 0
+    assert ticks[-1][0] == ticks[-1][1]
+
+
+def test_confirm_job_reusa_ativo_mesma_base():
+    from datetime import date
+    import time
+
+    from coleta_import_confirm_jobs import (
+        _jobs,
+        _lock,
+        create_confirm_job,
+        get_confirm_job,
+    )
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def _slow_confirm(db, **kwargs):
+        started.set()
+        release.wait(timeout=2)
+        on_progress = kwargs.get("on_progress")
+        if on_progress:
+            on_progress(1, 1)
+        return {"inseridos": 0, "pulados": 1, "itens_gravados": [], "id_saidas": []}
+
+    mock_db = MagicMock()
+    mock_db.get.return_value = SimpleNamespace(id=10, username="op")
+    mock_db.close = MagicMock()
+
+    with patch("coleta_import_confirm_jobs.SessionLocal", return_value=mock_db), patch(
+        "coleta_import_confirm_jobs.confirmar_importacao", side_effect=_slow_confirm
+    ):
+        job_a = create_confirm_job(
+            user_id=10,
+            sub_base="SB1",
+            base_nome="BASE A",
+            data_operacao=date(2026, 12, 18),
+            linhas=[{"pacote": "BR1"}],
+        )
+        assert started.wait(timeout=1)
+        job_b = create_confirm_job(
+            user_id=10,
+            sub_base="SB1",
+            base_nome="BASE A",
+            data_operacao=date(2026, 12, 18),
+            linhas=[{"pacote": "BR2"}],
+        )
+        assert job_a == job_b
+        release.set()
+        for _ in range(50):
+            job = get_confirm_job(job_id=job_a, user_id=10, sub_base="SB1")
+            if job and job.status in ("done", "error"):
+                break
+            time.sleep(0.02)
+
+    with _lock:
+        _jobs.pop(job_a, None)
+
+
+def test_confirm_snapshot_done_sem_result_vira_running():
+    from coleta_import_confirm_jobs import ConfirmJob, _snapshot_locked
+
+    job = ConfirmJob(
+        job_id="x",
+        user_id=1,
+        sub_base="SB1",
+        base_nome="BASE A",
+        status="done",
+        done=10,
+        total=10,
+        result=None,
+    )
+    snap = _snapshot_locked(job)
+    assert snap["status"] == "running"
+    assert "result" not in snap
