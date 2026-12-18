@@ -12,8 +12,8 @@ from cep_routes import _fetch_brasilapi, _fetch_viacep
 from geocode_utils import normalize_cep
 
 CEP_PREFETCH_WORKERS = 12
-# Timeout mais curto só no import em lote (o GET /cep da API usa o default da rota).
-CEP_IMPORT_TIMEOUT_SEC = 8
+# Timeout curto só no import em lote (o GET /cep da API usa o default da rota).
+CEP_IMPORT_TIMEOUT_SEC = 3
 
 _CEP_RE = re.compile(r"(\d{5}-?\d{3})\s*$")
 _NUM_RE = re.compile(
@@ -77,8 +77,13 @@ class EnderecoSeparado:
         }
 
 
-def consultar_cep(cep: str, *, timeout: Optional[float] = None) -> Optional[Dict[str, str]]:
-    """Consulta CEP com cache em memória (ViaCEP → BrasilAPI)."""
+def consultar_cep(
+    cep: str,
+    *,
+    timeout: Optional[float] = None,
+    fallback_brasilapi: bool = True,
+) -> Optional[Dict[str, str]]:
+    """Consulta CEP com cache em memória (ViaCEP → BrasilAPI opcional)."""
     digits = normalize_cep(cep)
     if len(digits) != 8:
         return None
@@ -88,7 +93,7 @@ def consultar_cep(cep: str, *, timeout: Optional[float] = None) -> Optional[Dict
 
     data = _fetch_viacep(digits, timeout=timeout)
     fonte = "viacep"
-    if data is None:
+    if data is None and fallback_brasilapi:
         data = _fetch_brasilapi(digits, timeout=timeout)
         fonte = "brasilapi"
 
@@ -135,7 +140,8 @@ def prefetch_ceps(
 
     def _one(cep: str) -> None:
         nonlocal done_count
-        consultar_cep(cep, timeout=timeout)
+        # Import: só ViaCEP (sem BrasilAPI) para falhar rápido.
+        consultar_cep(cep, timeout=timeout, fallback_brasilapi=False)
         if on_progress:
             with done_lock:
                 done_count += 1
@@ -472,11 +478,18 @@ def extrair_cep_do_texto(texto: str) -> str:
     return cep if len(cep) == 8 else ""
 
 
+def endereco_precisa_cep(end: EnderecoSeparado) -> bool:
+    """True quando o parse local ficou incompleto e ainda há CEP para consultar."""
+    if end.completo:
+        return False
+    return len(normalize_cep(end.cep)) == 8
+
+
 def separar_endereco(texto: str, *, consultar: bool = True) -> EnderecoSeparado:
     """Separa endereço em linha única no padrão LogManager.
 
-    Com consultar=True e CEP de 8 dígitos: sempre enriquece via cache/ViaCEP
-    (após prefetch paralelo no import). Parse local cobre complemento e fallback.
+    Com consultar=True: ViaCEP só se o parse local ficar incompleto (híbrido).
+    Prefetch no import aquece o cache desses CEPs. GET /cep da API não usa este caminho.
     """
     out = EnderecoSeparado()
     raw = re.sub(r"\s+", " ", (texto or "").strip())
@@ -504,10 +517,11 @@ def separar_endereco(texto: str, *, consultar: bool = True) -> EnderecoSeparado:
 
     _marcar_completo(out)
 
-    # Sempre enriquece com CEP quando solicitado (cache hit após prefetch).
-    # Corrige falsos "completos" da heurística (ex.: São José dos Campos).
-    if consultar and len(cep) == 8:
-        info = consultar_cep(cep, timeout=CEP_IMPORT_TIMEOUT_SEC)
+    # Híbrido: HTTP só quando incompleto (cache hit após prefetch seletivo).
+    if consultar and endereco_precisa_cep(out):
+        info = consultar_cep(
+            cep, timeout=CEP_IMPORT_TIMEOUT_SEC, fallback_brasilapi=False
+        )
         if info:
             _aplicar_info_cep(out, info, resto=resto, sem_uf=sem_uf)
             _marcar_completo(out)
