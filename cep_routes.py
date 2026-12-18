@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import threading
 import requests
 from fastapi import APIRouter, HTTPException
 
@@ -11,15 +12,30 @@ VIACEP_URL = "https://viacep.com.br/ws/{cep}/json/"
 BRASILAPI_URL = "https://brasilapi.com.br/api/cep/v1/{cep}"
 # User-Agent evita bloqueio em alguns ambientes (ex.: Render / CDNs)
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; TrackSaidas/1.0; +https://tracking-saidas.com.br)"}
+CEP_TIMEOUT_DEFAULT_SEC = 15
+_thread_local = threading.local()
 
 
-def _fetch_viacep(cep_digits: str) -> dict | None:
+def _thread_session() -> requests.Session:
+    """Session por thread: reuse TLS sem compartilhar Session entre threads."""
+    sess = getattr(_thread_local, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        sess.headers.update(HEADERS)
+        _thread_local.session = sess
+    return sess
+
+
+def _session_get(url: str, *, timeout: float) -> requests.Response:
+    return _thread_session().get(url, timeout=timeout)
+
+
+def _fetch_viacep(cep_digits: str, timeout: float | None = None) -> dict | None:
     """Consulta ViaCEP. Retorna dict no formato ViaCEP ou None em falha."""
     try:
-        r = requests.get(
+        r = _session_get(
             VIACEP_URL.format(cep=cep_digits),
-            headers=HEADERS,
-            timeout=15,
+            timeout=CEP_TIMEOUT_DEFAULT_SEC if timeout is None else float(timeout),
         )
         r.raise_for_status()
         data = r.json()
@@ -30,13 +46,12 @@ def _fetch_viacep(cep_digits: str) -> dict | None:
     return None
 
 
-def _fetch_brasilapi(cep_digits: str) -> dict | None:
+def _fetch_brasilapi(cep_digits: str, timeout: float | None = None) -> dict | None:
     """Consulta BrasilAPI e retorna dict no formato ViaCEP (logradouro, bairro, localidade, uf, cep) ou None."""
     try:
-        r = requests.get(
+        r = _session_get(
             BRASILAPI_URL.format(cep=cep_digits),
-            headers=HEADERS,
-            timeout=15,
+            timeout=CEP_TIMEOUT_DEFAULT_SEC if timeout is None else float(timeout),
         )
         if r.status_code != 200:
             return None
