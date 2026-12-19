@@ -30,6 +30,7 @@ from saida_operacional_pure import (
     rotulo_acao_evento,
     timestamp_operacional_marcos,
     timestamp_operacional_saida,
+    timestamp_dia_consulta_listagem,
 )
 
 EVENTOS_ATRIB_OU_INV = tuple(sorted(EVENTOS_ATRIBUICAO_VALIDOS | EVENTOS_INVALIDANTES))
@@ -56,6 +57,7 @@ __all__ = [
     "carregar_marcos_operacionais_fechamento",
     "deve_excluir_saida_operacional",
     "timestamp_operacional_saida",
+    "timestamp_dia_consulta_listagem",
     "timestamp_operacional_marcos",
     "filtrar_saidas_por_periodo_operacional",
     "filtrar_saidas_por_periodo_operacional_leve",
