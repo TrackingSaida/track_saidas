@@ -1,7 +1,12 @@
 """Data operacional: reatribuição em D conta no dia D (não em Saida.data antiga)."""
 from datetime import date, datetime
 
-from saida_operacional_pure import SaidaOperacionalContext, janela_timestamp_periodo, timestamp_operacional_saida
+from saida_operacional_pure import (
+    SaidaOperacionalContext,
+    janela_timestamp_periodo,
+    timestamp_dia_consulta_listagem,
+    timestamp_operacional_saida,
+)
 
 
 def _ctx(
@@ -62,3 +67,33 @@ def test_janela_timestamp_periodo_e_exclusiva_no_fim():
     assert datetime(2026, 8, 19, 23, 59, 59) >= inicio
     assert datetime(2026, 8, 19, 23, 59, 59) < fim_excl
     assert datetime(2026, 8, 20, 0, 0, 0) >= fim_excl
+
+
+def test_timestamp_dia_consulta_prioriza_ultima_acao_sobre_atribuicao():
+    """Listagem/busca por código: entrega em D+1 conta em D+1, não no dia da leitura.
+
+    ``timestamp_operacional_saida`` (fechamento) prioriza atribuição; a consulta
+    de Pedidos prioriza a última ação — devem divergir neste cenário.
+    """
+    ts_leitura = datetime(2026, 11, 12, 18, 30, 0)
+    ts_entrega = datetime(2026, 11, 13, 0, 1, 0)
+    ctx = SaidaOperacionalContext(
+        id_saida=21,
+        ultimo_evento="entregue",
+        ultimo_evento_ts=ts_entrega,
+        acao_label="Entregou pedido",
+        executado_por="u",
+        ultimo_ator_username="u",
+        ultimo_ator_user_id=1,
+        operacional_evento="lido",
+        operacional_ts=ts_leitura,
+        leitura_valida=True,
+        removido_sem_inicio_ativo=False,
+    )
+    saida_ts = ts_leitura
+
+    op = timestamp_operacional_saida(ctx, saida_ts)
+    consulta = timestamp_dia_consulta_listagem(ctx, saida_ts)
+
+    assert op is not None and op.date() == date(2026, 11, 12)
+    assert consulta is not None and consulta.date() == date(2026, 11, 13)
