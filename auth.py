@@ -5,7 +5,7 @@ import uuid
 import hashlib
 import logging
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional, Dict, Any, List
 from decimal import Decimal
 
@@ -31,6 +31,7 @@ from db import get_db
 from db_utils import run_db_query_with_retry
 from models import User, Owner, Motoboy, MotoboySubBase, MotoboyRefreshToken
 from aniversario_greeting import resolve_aniversario_payload
+from parceria_greeting import resolve_parceria_alertas_root, resolve_parceria_payload
 
 
 # ======================================================
@@ -184,6 +185,26 @@ class AniversarioOut(BaseModel):
     botao: str
 
 
+class ParceriaOut(BaseModel):
+    titulo: str
+    mensagem: str
+    botao: str
+
+
+class ParceriaAlertaItemOut(BaseModel):
+    id_owner: int
+    nome: str
+    data: date
+    dias_restantes: int
+    anos: int
+
+
+class ParceriaAlertasOut(BaseModel):
+    titulo: str
+    itens: List[ParceriaAlertaItemOut]
+    botao: str
+
+
 class UserResponse(BaseModel):
     id: int
     email: Optional[EmailStr]
@@ -210,6 +231,8 @@ class UserResponse(BaseModel):
     avulso_exige_foto: bool = False
     pode_realizar_entrada: bool = False
     aniversario: Optional[AniversarioOut] = None
+    parceria: Optional[ParceriaOut] = None
+    parceria_alertas: Optional[ParceriaAlertasOut] = None
 
 
 # ======================================================
@@ -1444,6 +1467,52 @@ async def read_users_me(
         else None
     )
 
+    parceria_out = None
+    parceria_alertas_out = None
+    if live_role in (1, 2, 3) and owner is not None:
+        parceria_payload = resolve_parceria_payload(
+            getattr(owner, "criado_em", None),
+            live_role,
+            ativo=bool(getattr(owner, "ativo", False)),
+            teste=bool(getattr(owner, "teste", False)),
+            nome_fantasia=getattr(owner, "nome_fantasia", None),
+            sub_base=getattr(owner, "sub_base", None),
+            username=getattr(owner, "username", None),
+        )
+        if parceria_payload is not None:
+            parceria_out = ParceriaOut(
+                titulo=parceria_payload.titulo,
+                mensagem=parceria_payload.mensagem,
+                botao=parceria_payload.botao,
+            )
+    elif live_role == 0:
+        owners_alerta = run_db_query_with_retry(
+            db,
+            lambda: db.scalars(
+                select(Owner).where(
+                    Owner.ativo.is_(True),
+                    Owner.teste.is_(False),
+                    Owner.criado_em.is_not(None),
+                )
+            ).all(),
+        )
+        alertas_payload = resolve_parceria_alertas_root(owners_alerta, live_role)
+        if alertas_payload is not None:
+            parceria_alertas_out = ParceriaAlertasOut(
+                titulo=alertas_payload.titulo,
+                itens=[
+                    ParceriaAlertaItemOut(
+                        id_owner=item.id_owner,
+                        nome=item.nome,
+                        data=item.data,
+                        dias_restantes=item.dias_restantes,
+                        anos=item.anos,
+                    )
+                    for item in alertas_payload.itens
+                ],
+                botao=alertas_payload.botao,
+            )
+
     return UserResponse(
         id=current_user.id,
         email=current_user.email,
@@ -1470,6 +1539,8 @@ async def read_users_me(
         avulso_exige_foto=avulso_exige_foto,
         pode_realizar_entrada=bool(getattr(current_user, "pode_realizar_entrada", False)) if live_role == 4 else False,
         aniversario=aniversario_out,
+        parceria=parceria_out,
+        parceria_alertas=parceria_alertas_out,
     )
 
 
