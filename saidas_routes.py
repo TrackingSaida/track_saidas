@@ -31,12 +31,15 @@ from saida_operacional_utils import (
     resolver_chave_acao,
     rotulo_acao_evento,
     deve_excluir_saida_operacional,
-    timestamp_operacional_saida,
+    timestamp_dia_consulta_listagem,
     SaidaOperacionalContext,
 )
 from saidas_listar_service import (
+    CRITERIO_DATA_ENTRADA,
+    CRITERIO_DATA_OPERACIONAL,
     invalidate_listar_cache,
     listar_saidas_paginado,
+    normalizar_criterio_data,
     _localizar_avulso_variants,
     _orm_localizar_avulso_exists,
     _orm_localizar_detail_exists,
@@ -253,6 +256,7 @@ class SaidaExportarIn(BaseModel):
     colunas: Optional[List[str]] = None
     de: Optional[date] = None
     ate: Optional[date] = None
+    criterio_data: Optional[str] = None
     base: Optional[str] = None
     entregador: Optional[str] = None
     status: Optional[List[str]] = None
@@ -2444,18 +2448,34 @@ def _saida_passa_filtro_base(row: Saida, base: Optional[str]) -> bool:
     return _norm_text(row.base or "") == _norm_text(base.strip())
 
 
+def _resolver_criterio_data(value: Optional[str]) -> str:
+    try:
+        return normalizar_criterio_data(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 def _saida_passa_filtro_periodo(
     row: Saida,
     ctx: Optional[SaidaOperacionalContext],
     de: Optional[date],
     ate: Optional[date],
+    criterio_data: str = CRITERIO_DATA_OPERACIONAL,
 ) -> bool:
     if deve_excluir_saida_operacional(ctx):
         return False
-    ts = timestamp_operacional_saida(ctx, row.timestamp)
-    if ts is None:
-        return False
-    dia = ts.date()
+    if criterio_data == CRITERIO_DATA_ENTRADA:
+        dia = getattr(row, "data", None)
+        if dia is None and getattr(row, "timestamp", None) is not None:
+            dia = row.timestamp.date()
+        if dia is None:
+            return False
+    else:
+        # Mesma regra do CTE / filtrar_ordenar_agregar_listagem (última ação primeiro).
+        ts = timestamp_dia_consulta_listagem(ctx, row.timestamp)
+        if ts is None:
+            return False
+        dia = ts.date()
     if de is not None and dia < de:
         return False
     if ate is not None and dia > ate:
@@ -2520,6 +2540,7 @@ def _listar_saidas_codigo_exato(
     limit: Optional[int],
     offset: int,
     categoria_g_id: Optional[int] = None,
+    criterio_data: str = CRITERIO_DATA_OPERACIONAL,
 ) -> Dict[str, Any]:
     codigo_norm = _normalizar_codigo_busca_listar(codigo)
     row = _buscar_saida_codigo_exato(db, sub_base, codigo_norm)
@@ -2549,7 +2570,7 @@ def _listar_saidas_codigo_exato(
         return _listar_resposta_vazia()
     if not _saida_passa_filtro_servico(row, servico_tokens):
         return _listar_resposta_vazia()
-    if not _saida_passa_filtro_periodo(row, ctx, de, ate):
+    if not _saida_passa_filtro_periodo(row, ctx, de, ate, criterio_data=criterio_data):
         return _listar_resposta_vazia()
     if entregador_filter_norm:
         nome_exec = _nome_executor_atual(db, row) or row.entregador
@@ -2592,6 +2613,7 @@ def _listar_saidas_codigo_parcial(
     limit: Optional[int],
     offset: int,
     categoria_g_id: Optional[int] = None,
+    criterio_data: str = CRITERIO_DATA_OPERACIONAL,
 ) -> Dict[str, Any]:
     """Prefixo/contém em codigo — caminho leve para o cascade do app mobile.
 
@@ -2642,12 +2664,18 @@ def _listar_saidas_codigo_parcial(
     else:
         return _listar_resposta_vazia()
 
-    if de is not None:
-        stmt = stmt.where(Saida.timestamp >= datetime.combine(de, datetime.min.time()))
-    if ate is not None:
-        stmt = stmt.where(
-            Saida.timestamp < datetime.combine(ate + timedelta(days=1), datetime.min.time())
-        )
+    if criterio_data == CRITERIO_DATA_ENTRADA:
+        if de is not None:
+            stmt = stmt.where(Saida.data >= de)
+        if ate is not None:
+            stmt = stmt.where(Saida.data <= ate)
+    else:
+        if de is not None:
+            stmt = stmt.where(Saida.timestamp >= datetime.combine(de, datetime.min.time()))
+        if ate is not None:
+            stmt = stmt.where(
+                Saida.timestamp < datetime.combine(ate + timedelta(days=1), datetime.min.time())
+            )
     if somente_g:
         stmt = stmt.where(Saida.is_grande.is_(True))
     if categoria_g_id is not None:
@@ -2680,7 +2708,7 @@ def _listar_saidas_codigo_parcial(
             continue
         if not _saida_passa_filtro_servico(row, servico_tokens):
             continue
-        if not _saida_passa_filtro_periodo(row, ctx, de, ate):
+        if not _saida_passa_filtro_periodo(row, ctx, de, ate, criterio_data=criterio_data):
             continue
         if entregador_filter_norm:
             nome_exec = _nome_executor_atual(db, row) or row.entregador
@@ -2728,6 +2756,7 @@ def _listar_saidas_codigo_parcial(
 def listar_saidas(
     de: Optional[date] = Query(None),
     ate: Optional[date] = Query(None),
+    criterio_data: Optional[str] = Query(None),
     base: Optional[str] = Query(None),
     username: Optional[str] = Query(None),
     entregador: Optional[str] = Query(None),
@@ -2748,6 +2777,8 @@ def listar_saidas(
     if not sub_base:
         raise HTTPException(status_code=401, detail="Usuário inválido.")
 
+    criterio = _resolver_criterio_data(criterio_data)
+
     if codigo and codigo.strip() and codigo_exato:
         return _listar_saidas_codigo_exato(
             db=db,
@@ -2764,6 +2795,7 @@ def listar_saidas(
             categoria_g_id=categoria_g_id,
             limit=limit,
             offset=offset,
+            criterio_data=criterio,
         )
 
     # Prefixo (codigo sem codigo_exato) e contém (localizar) — usados pelo cascade
@@ -2786,6 +2818,7 @@ def listar_saidas(
             categoria_g_id=categoria_g_id,
             limit=limit,
             offset=offset,
+            criterio_data=criterio,
         )
 
     # Caminho otimizado: colunas leves + histórico em tuplas + paginação/totais
@@ -2808,6 +2841,7 @@ def listar_saidas(
         limit=limit,
         offset=offset,
         montar_item=_montar_item_listar_saida,
+        criterio_data=criterio,
     )
     # Campo interno de diagnóstico — não faz parte do contrato da API.
     result.pop("_cache", None)
@@ -2834,6 +2868,7 @@ def _listar_saidas_para_exportar(
     somente_g: Optional[bool],
     codigo_exato: bool,
     categoria_g_id: Optional[int] = None,
+    criterio_data: str = CRITERIO_DATA_OPERACIONAL,
 ) -> Dict[str, Any]:
     """Mesmos filtros de GET /listar, sem o teto da página da tela."""
     if codigo and codigo.strip() and codigo_exato:
@@ -2852,6 +2887,7 @@ def _listar_saidas_para_exportar(
             categoria_g_id=categoria_g_id,
             limit=MAX_EXPORTAR_LIMIT,
             offset=0,
+            criterio_data=criterio_data,
         )
     result = listar_saidas_paginado(
         db,
@@ -2873,6 +2909,7 @@ def _listar_saidas_para_exportar(
         montar_item=_montar_item_listar_saida,
         limit_cap=MAX_EXPORTAR_LIMIT,
         use_cache=False,
+        criterio_data=criterio_data,
     )
     result.pop("_cache", None)
     _enriquecer_categoria_g_items(db, sub_base=sub_base, items=result.get("items") or [])
@@ -2890,6 +2927,8 @@ def exportar_saidas(
     if not sub_base:
         raise HTTPException(status_code=401, detail="Usuário inválido.")
 
+    criterio = _resolver_criterio_data(body.criterio_data)
+
     try:
         listed = _listar_saidas_para_exportar(
             db,
@@ -2906,6 +2945,7 @@ def exportar_saidas(
             somente_g=body.somente_g,
             categoria_g_id=body.categoria_g_id,
             codigo_exato=bool(body.codigo_exato),
+            criterio_data=criterio,
         )
         validar_total_exportacao(int(listed.get("total") or 0))
         payload, filename, media_type = gerar_arquivo(

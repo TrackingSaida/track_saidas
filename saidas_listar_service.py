@@ -24,6 +24,7 @@ from saida_operacional_pure import (
     normalizar_evento_atribuicao,
     rotulo_acao_evento,
     rotulo_acao_ocorrencia_com_motivo,
+    timestamp_dia_consulta_listagem,
 )
 
 # SQLAlchemy / models são importados sob demanda nas rotinas de banco
@@ -32,6 +33,22 @@ from saida_operacional_pure import (
 MAX_LISTAR_LIMIT = 500
 MAX_IDS_POR_LOTE = 250
 MAX_IDS_MOTOBOY = 5000
+
+CRITERIO_DATA_OPERACIONAL = "operacional"
+CRITERIO_DATA_ENTRADA = "entrada"
+CRITERIOS_DATA_VALIDOS = frozenset({CRITERIO_DATA_OPERACIONAL, CRITERIO_DATA_ENTRADA})
+
+
+def normalizar_criterio_data(value: Optional[str]) -> str:
+    """Retorna criterio_data canônico; ValueError se inválido."""
+    raw = (value or "").strip().lower()
+    if not raw:
+        return CRITERIO_DATA_OPERACIONAL
+    if raw not in CRITERIOS_DATA_VALIDOS:
+        raise ValueError(
+            f"criterio_data inválido: {value!r}. Use 'operacional' ou 'entrada'."
+        )
+    return raw
 
 
 @dataclass
@@ -49,6 +66,7 @@ class SaidaListRow:
     base: Optional[str]
     is_grande: bool
     categoria_g_id: Optional[int] = None
+    data: Optional[date] = None
 
 
 def clamp_listar_limit(limit: Optional[int], cap: int = MAX_LISTAR_LIMIT) -> Optional[int]:
@@ -303,25 +321,29 @@ def filtrar_ordenar_agregar_listagem(
     acao_tokens: Optional[List[str]] = None,
     limit: Optional[int] = None,
     offset: int = 0,
+    criterio_data: Optional[str] = CRITERIO_DATA_OPERACIONAL,
 ) -> Tuple[List[SaidaListRow], Dict[str, int], Dict[int, SaidaOperacionalContext]]:
     """Aplica filtro operacional, entregador/ação, ordenação determinística, totais e slice."""
     executor_nome_map = executor_nome_map or {}
+    criterio = normalizar_criterio_data(criterio_data)
     filtradas: List[SaidaListRow] = []
 
     for row in rows:
         ctx = ctx_map.get(int(row.id_saida))
         if deve_excluir_saida_operacional(ctx):
             continue
-        # Dia da consulta segue a última ação exibida (entrega à 00:00), não a leitura.
-        if ctx and ctx.ultimo_evento_ts:
-            ts = ctx.ultimo_evento_ts
-        elif ctx and ctx.operacional_ts:
-            ts = ctx.operacional_ts
+        if criterio == CRITERIO_DATA_ENTRADA:
+            dia = row.data
+            if dia is None and row.timestamp is not None:
+                dia = row.timestamp.date()
+            if dia is None:
+                continue
         else:
-            ts = row.timestamp
-        if ts is None:
-            continue
-        dia = ts.date()
+            # Dia da consulta: última ação (entrega à 00:00), não a leitura.
+            ts = timestamp_dia_consulta_listagem(ctx, row.timestamp)
+            if ts is None:
+                continue
+            dia = ts.date()
         if de is not None and dia < de:
             continue
         if ate is not None and dia > ate:
@@ -915,6 +937,7 @@ def _listar_cache_key(
     limit: Optional[int],
     offset: int,
     categoria_g_id: Optional[int] = None,
+    criterio_data: str = CRITERIO_DATA_OPERACIONAL,
 ) -> str:
     import json
 
@@ -922,6 +945,7 @@ def _listar_cache_key(
         "sub_base": sub_base,
         "de": de.isoformat() if de else None,
         "ate": ate.isoformat() if ate else None,
+        "criterio_data": criterio_data,
         "base": base,
         "entregador": entregador,
         "status": sorted(_parse_multi_values(status_)),
@@ -1004,15 +1028,18 @@ def listar_saidas_paginado(
     categoria_g_id: Optional[int] = None,
     limit_cap: int = MAX_LISTAR_LIMIT,
     use_cache: bool = True,
+    criterio_data: str = CRITERIO_DATA_OPERACIONAL,
 ) -> Dict[str, Any]:
     """Lista saídas com filtro operacional, totais e página resolvidos no SQL.
 
     Hidrata histórico/nomes apenas dos IDs da página (não do período inteiro).
+    criterio_data: 'operacional' (padrão) ou 'entrada' (saidas.data).
     """
     from sqlalchemy import bindparam, text
 
     from db_utils import run_db_query_with_retry
 
+    criterio = normalizar_criterio_data(criterio_data)
     limit = clamp_listar_limit(limit, cap=limit_cap)
     offset = max(0, int(offset or 0))
 
@@ -1032,6 +1059,7 @@ def listar_saidas_paginado(
         limit=limit,
         offset=offset,
         categoria_g_id=categoria_g_id,
+        criterio_data=criterio,
     )
     cached = _listar_cache_get(cache_key) if use_cache else None
     if cached is not None:
@@ -1086,7 +1114,15 @@ def listar_saidas_paginado(
         "offset": offset,
     }
 
-    if de is not None and ate is not None:
+    usa_entrada = criterio == CRITERIO_DATA_ENTRADA
+    if usa_entrada:
+        if de is not None and ate is not None:
+            where_extra.append("s.data >= :de AND s.data <= :ate")
+        elif de is not None:
+            where_extra.append("s.data >= :de")
+        elif ate is not None:
+            where_extra.append("s.data <= :ate")
+    elif de is not None and ate is not None:
         where_extra.append(
             f"""(
               (s.timestamp >= :dt_inicio AND s.timestamp < :dt_fim_exclusivo)
@@ -1245,20 +1281,26 @@ def listar_saidas_paginado(
     # Evita bind de data NULL (pode zerar resultado em alguns drivers/planos).
     de_sql = ""
     ate_sql = ""
-    # Dia da última ação (entrega à 00:00), não o dia da leitura.
-    dia_acao = "COALESCE(ops.ult_ts, ops.operacional_ts, ops.timestamp)"
+    if usa_entrada:
+        # Dia de negócio da entrada/coleta (saidas.data), alinhado ao resumo de coletas.
+        dia_filtro = "ops.data"
+    else:
+        # Dia da última ação (entrega à 00:00), não o dia da leitura.
+        dia_filtro = "COALESCE(ops.ult_ts, ops.operacional_ts, ops.timestamp)::date"
     if de is not None:
-        de_sql = f" AND ({dia_acao})::date >= :de "
+        de_sql = f" AND ({dia_filtro}) >= :de "
     else:
         params.pop("de", None)
     if ate is not None:
-        ate_sql = f" AND ({dia_acao})::date <= :ate "
+        ate_sql = f" AND ({dia_filtro}) <= :ate "
     else:
         params.pop("ate", None)
-    if de is None:
+    if usa_entrada or de is None:
         params.pop("dt_inicio", None)
-    if ate is None:
+    if usa_entrada or ate is None:
         params.pop("dt_fim_exclusivo", None)
+    if usa_entrada:
+        params.pop("eventos_ui", None)
 
     limit_sql = " LIMIT :limit " if limit is not None else ""
     offset_sql = " OFFSET :offset "
@@ -1266,7 +1308,7 @@ def listar_saidas_paginado(
     sql = f"""
     WITH candidatos AS (
       SELECT
-        s.id_saida, s.timestamp, s.sub_base, s.username, s.entregador,
+        s.id_saida, s.timestamp, s.data, s.sub_base, s.username, s.entregador,
         s.entregador_id, s.motoboy_id, s.codigo, s.servico, s.status, s.base, s.is_grande,
         s.categoria_g_id
       FROM saidas s
@@ -1367,6 +1409,7 @@ def listar_saidas_paginado(
       t.sum_avulso,
       p.id_saida,
       p.timestamp,
+      p.data,
       p.sub_base,
       p.username,
       p.entregador,
@@ -1395,7 +1438,7 @@ def listar_saidas_paginado(
         bindparam("eventos_inv", expanding=True),
         bindparam("eventos_filtro", expanding=True),
     ]
-    if de is not None or ate is not None:
+    if (not usa_entrada) and (de is not None or ate is not None):
         bind_args.append(bindparam("eventos_ui", expanding=True))
     else:
         params.pop("eventos_ui", None)
@@ -1477,6 +1520,7 @@ def listar_saidas_paginado(
             base=r["base"],
             is_grande=bool(r["is_grande"] or False),
             categoria_g_id=r.get("categoria_g_id"),
+            data=r.get("data"),
         )
         ctx = ctx_map.get(row.id_saida)
         if row.motoboy_id is not None:
