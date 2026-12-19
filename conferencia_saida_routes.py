@@ -538,8 +538,13 @@ def confirmar_leitura(
                     "sub_base": sub_base,
                 },
             )
+            db.commit()
         except Exception:
-            pass
+            import logging
+
+            logging.getLogger(__name__).exception(
+                "push_reconferir_failed motoboy_id=%s", getattr(body, "motoboy_id", None)
+            )
 
     shopee, ml, avulso = somar_servicos_saidas(saidas)
     nome = carregar_nomes_motoboy(db, [int(body.motoboy_id)]).get(
