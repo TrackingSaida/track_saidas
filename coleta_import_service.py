@@ -10,7 +10,7 @@ import re
 import unicodedata
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from fastapi import HTTPException, UploadFile
 from openpyxl import load_workbook
@@ -24,7 +24,13 @@ from avulso_campos_service import (
     validate_campos_payload,
 )
 from codigo_normalizer import canonicalize_servico, normalize_codigo
-from coleta_import_address import EnderecoSeparado, separar_endereco
+from coleta_import_address import (
+    EnderecoSeparado,
+    endereco_precisa_cep,
+    extrair_cep_do_texto,
+    prefetch_ceps,
+    separar_endereco,
+)
 from coleta_leituras_service import obter_totais_por_nome_base
 from coleta_operacional_service import agregar_leitura, exigir_modo, resolver_base
 from geocode_utils import geocode_address_strict
@@ -49,6 +55,11 @@ ACAO_IMPORTAR = "importar"
 ACAO_ADOTAR = "adotar"
 ACAO_PULAR = "pular"
 ACAO_ERRO = "erro"
+ERRO_POTENCIAL_AVULSO = "potencial_avulso"
+MOTIVO_POTENCIAL_AVULSO = (
+    "Código não é Shopee nem Flex. Lance como avulso fora da importação."
+)
+ProgressCallback = Callable[[int, int], None]
 
 
 def _norm_header(valor: Any) -> str:
@@ -126,8 +137,13 @@ def _mapear_cabecalhos(headers: Sequence[Any]) -> Dict[str, int]:
     return mapping
 
 
-def ler_linhas_arquivo(content: bytes, filename: str = "") -> List[Dict[str, str]]:
-    """Lê CSV ou XLSX e devolve linhas com pacote/endereco/cliente."""
+def ler_linhas_arquivo(
+    content: bytes, filename: str = ""
+) -> Tuple[List[Dict[str, str]], int]:
+    """Lê CSV ou XLSX.
+
+    Retorna (linhas úteis, quantidade de linhas ignoradas por vazias / sem campos).
+    """
     if not content:
         raise HTTPException(status_code=400, detail="Arquivo vazio.")
     name = (filename or "").lower()
@@ -142,7 +158,7 @@ def ler_linhas_arquivo(content: bytes, filename: str = "") -> List[Dict[str, str
         return _ler_xlsx(content)
 
 
-def _ler_csv(content: bytes) -> List[Dict[str, str]]:
+def _ler_csv(content: bytes) -> Tuple[List[Dict[str, str]], int]:
     text = None
     for enc in ("utf-8-sig", "utf-8", "latin-1", "cp1252"):
         try:
@@ -169,8 +185,10 @@ def _ler_csv(content: bytes) -> List[Dict[str, str]]:
         raise HTTPException(status_code=400, detail="Arquivo sem linhas.") from None
     mapping = _mapear_cabecalhos(header)
     out: List[Dict[str, str]] = []
+    ignoradas = 0
     for row in reader:
         if not row or all(not str(c or "").strip() for c in row):
+            ignoradas += 1
             continue
         item = {
             "pacote": _cell_str(row[mapping["pacote"]]) if mapping["pacote"] < len(row) else "",
@@ -178,6 +196,7 @@ def _ler_csv(content: bytes) -> List[Dict[str, str]]:
             "cliente": _cell_str(row[mapping["cliente"]]) if "cliente" in mapping and mapping["cliente"] < len(row) else "",
         }
         if not item["pacote"] and not item["endereco"] and not item["cliente"]:
+            ignoradas += 1
             continue
         out.append(item)
         if len(out) > MAX_LINHAS:
@@ -187,10 +206,10 @@ def _ler_csv(content: bytes) -> List[Dict[str, str]]:
             )
     if not out:
         raise HTTPException(status_code=400, detail="Arquivo sem pacotes para importar.")
-    return out
+    return out, ignoradas
 
 
-def _ler_xlsx(content: bytes) -> List[Dict[str, str]]:
+def _ler_xlsx(content: bytes) -> Tuple[List[Dict[str, str]], int]:
     try:
         wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
     except Exception as exc:
@@ -206,8 +225,10 @@ def _ler_xlsx(content: bytes) -> List[Dict[str, str]]:
         raise HTTPException(status_code=400, detail="Arquivo sem linhas.") from None
     mapping = _mapear_cabecalhos(header or [])
     out: List[Dict[str, str]] = []
+    ignoradas = 0
     for row in rows_iter:
         if not row or all(c is None or str(c).strip() == "" for c in row):
+            ignoradas += 1
             continue
         item = {
             "pacote": _cell_str(row[mapping["pacote"]]) if mapping["pacote"] < len(row) else "",
@@ -215,6 +236,7 @@ def _ler_xlsx(content: bytes) -> List[Dict[str, str]]:
             "cliente": _cell_str(row[mapping["cliente"]]) if "cliente" in mapping and mapping["cliente"] < len(row) else "",
         }
         if not item["pacote"] and not item["endereco"] and not item["cliente"]:
+            ignoradas += 1
             continue
         out.append(item)
         if len(out) > MAX_LINHAS:
@@ -224,7 +246,7 @@ def _ler_xlsx(content: bytes) -> List[Dict[str, str]]:
             )
     if not out:
         raise HTTPException(status_code=400, detail="Arquivo sem pacotes para importar.")
-    return out
+    return out, ignoradas
 
 
 def _match_campo_avulso(cfg: AvulsoCampoConfig) -> Optional[str]:
@@ -303,9 +325,9 @@ def classificar_pacote(pacote_raw: str) -> Tuple[Optional[str], Optional[str], s
     """
     Retorna (codigo_lookup, servico_key, codigo_exibicao).
 
-    Flex/Shopee/RTE/AVULSO-* usam o código normalizado (lookup + possível adoção).
-    Demais códigos desconhecidos viram avulso identificável (codigo_lookup None;
-    o código interno AVULSO-* é gerado na confirmação).
+    Shopee/Flex usam o código normalizado (lookup + possível adoção).
+    Demais (RTE, AVULSO-*, telefone, desconhecido) retornam key=avulso;
+    classificar_linhas marca esses como erro potencial_avulso (não grava via planilha).
     """
     raw = (pacote_raw or "").strip()
     if not raw:
@@ -317,14 +339,10 @@ def classificar_pacote(pacote_raw: str) -> Tuple[Optional[str], Optional[str], s
         key = _servico_key(servico)
         if key in ("shopee", "mercado_livre"):
             return codigo, key, codigo
-        # Avulso já reconhecido pelo normalizador (RTE, AVULSO-*, telefone etc.):
-        # manter o código real para lookup/adoção — não gerar outro AVULSO-*.
         if key == "avulso":
             return codigo, "avulso", codigo
-        # Fallback legado se o normalizador devolver rótulo inesperado.
         if _is_codigo_rte(codigo) or _is_codigo_avulso_gerado(codigo):
             return codigo, "avulso", codigo
-    # desconhecido → avulso identificável pela planilha
     return None, "avulso", raw.upper()
 
 
@@ -353,16 +371,52 @@ def classificar_linhas(
     base_nome: str,
     linhas: Sequence[Dict[str, str]],
     consultar_cep: bool = True,
+    on_progress: Optional[ProgressCallback] = None,
 ) -> Dict[str, Any]:
-    campos_cfg = resolve_campos_ativos(db, sub_base=sub_base, contexto="COLETA_AVULSO")
     base_key = (base_nome or "").strip().upper()
+    total = len(linhas)
+    cep_offset = 0
+    bar_total = max(total, 1)
 
-    # 1ª passada: classificar códigos Flex/Shopee
+    def _progress(done: int) -> None:
+        if on_progress:
+            on_progress(min(int(done), bar_total), bar_total)
+
+    # Prefetch paralelo só dos CEPs incompletos (marketplace) — híbrido.
+    # Barra = CEPs pendentes + linhas (prefetch não deixa a UI em 0% parado).
+    if consultar_cep:
+        ceps_incompletos: List[str] = []
+        for raw in linhas:
+            pacote = (raw.get("pacote") or "").strip()
+            endereco = (raw.get("endereco") or "").strip()
+            if not pacote or not endereco:
+                continue
+            _, serv_key, _ = classificar_pacote(pacote)
+            if serv_key not in ("shopee", "mercado_livre"):
+                continue
+            end_local = separar_endereco(endereco, consultar=False)
+            if endereco_precisa_cep(end_local):
+                cep = extrair_cep_do_texto(endereco)
+                if cep:
+                    ceps_incompletos.append(cep)
+        if ceps_incompletos:
+
+            def _on_cep_progress(done: int, cep_total: int) -> None:
+                nonlocal bar_total
+                bar_total = max(cep_total + total, 1)
+                _progress(done)
+
+            pending = prefetch_ceps(ceps_incompletos, on_progress=_on_cep_progress) or 0
+            cep_offset = int(pending)
+            bar_total = max(cep_offset + total, 1)
+
+    # 1ª passada: só Shopee/Flex importam; demais → erro potencial_avulso (sem CEP).
     preview_rows: List[Dict[str, Any]] = []
     codigos_lookup: List[str] = []
     seen_file: Dict[str, int] = {}
 
-    for idx, raw in enumerate(linhas, start=2):  # linha 1 = header
+    for i, raw in enumerate(linhas):
+        idx = i + 2  # linha 1 = header
         pacote = (raw.get("pacote") or "").strip()
         endereco = (raw.get("endereco") or "").strip()
         cliente = (raw.get("cliente") or "").strip()
@@ -373,6 +427,7 @@ def classificar_linhas(
             "endereco_raw": endereco or None,
             "acao": ACAO_ERRO,
             "motivo": None,
+            "erro_tipo": None,
             "servico": None,
             "servico_key": None,
             "codigo": None,
@@ -380,9 +435,12 @@ def classificar_linhas(
             "endereco": None,
             "campos_avulso": None,
         }
+        line_done = cep_offset + i + 1
         if not pacote:
             row["motivo"] = "Pacote vazio."
             preview_rows.append(row)
+            if (i + 1) % 10 == 0:
+                _progress(line_done)
             continue
 
         codigo, serv_key, codigo_exib = classificar_pacote(pacote)
@@ -392,45 +450,50 @@ def classificar_linhas(
             "Shopee" if serv_key == "shopee" else ("Flex" if serv_key == "mercado_livre" else "Avulso")
         )
 
-        dedupe_key = (codigo or f"AVULSO::{codigo_exib}").upper()
+        if serv_key not in ("shopee", "mercado_livre"):
+            row["acao"] = ACAO_ERRO
+            row["erro_tipo"] = ERRO_POTENCIAL_AVULSO
+            row["motivo"] = MOTIVO_POTENCIAL_AVULSO
+            row["codigo"] = codigo
+            preview_rows.append(row)
+            if (i + 1) % 10 == 0:
+                _progress(line_done)
+            continue
+
+        dedupe_key = codigo.upper() if codigo else f"MKT::{codigo_exib}".upper()
         if dedupe_key in seen_file:
             row["acao"] = ACAO_PULAR
             row["motivo"] = f"Repetido no arquivo (linha {seen_file[dedupe_key]})."
             preview_rows.append(row)
+            if (i + 1) % 10 == 0:
+                _progress(line_done)
             continue
         seen_file[dedupe_key] = idx
 
-        end = separar_endereco(endereco, consultar=consultar_cep) if endereco else EnderecoSeparado()
+        # consultar=True: híbrido (ViaCEP só se incompleto; cache do prefetch seletivo).
+        end = (
+            separar_endereco(endereco, consultar=consultar_cep)
+            if endereco
+            else EnderecoSeparado()
+        )
         row["endereco"] = end.as_dict() if endereco else None
-
-        if serv_key == "avulso" and codigo is None:
-            # Código desconhecido: gera AVULSO-* e preenche identificadores.
-            campos, err = _montar_campos_avulso(
-                campos_cfg,
-                pacote=pacote,
-                cliente=cliente,
-                endereco=endereco,
-                cep=end.cep or "",
-            )
-            if err:
-                row["motivo"] = err
-                preview_rows.append(row)
-                continue
-            row["campos_avulso"] = campos
-            row["codigo"] = None  # gerado na confirmação
-            row["acao"] = ACAO_IMPORTAR
-        else:
-            # Flex/Shopee/RTE/AVULSO-* com código real
-            row["codigo"] = codigo
-            if codigo:
-                codigos_lookup.append(codigo)
-            row["acao"] = ACAO_IMPORTAR
-
+        row["codigo"] = codigo
+        if codigo:
+            codigos_lookup.append(codigo)
+        row["acao"] = ACAO_IMPORTAR
         preview_rows.append(row)
+        if (i + 1) % 10 == 0:
+            _progress(line_done)
 
     # lookup existentes
     existing_by_codigo: Dict[str, Saida] = {}
     uniq_codes = sorted({c for c in codigos_lookup if c})
+    # Evita barra em 100% antes do lookup no banco.
+    if total > 0:
+        pre_lookup = cep_offset + (
+            min(total, max(1, total - 1)) if uniq_codes else total
+        )
+        _progress(pre_lookup)
     if uniq_codes:
         for i in range(0, len(uniq_codes), 500):
             chunk = uniq_codes[i : i + 500]
@@ -478,6 +541,16 @@ def classificar_linhas(
         key = r.get("servico_key") or "avulso"
         contagem[key] = contagem.get(key, 0) + 1
 
+    erros_potencial_avulso = [
+        {
+            "linha": r.get("linha"),
+            "pacote": r.get("pacote") or r.get("codigo_exibicao") or "",
+            "motivo": r.get("motivo") or MOTIVO_POTENCIAL_AVULSO,
+        }
+        for r in preview_rows
+        if r.get("erro_tipo") == ERRO_POTENCIAL_AVULSO
+    ]
+
     enderecos_completos = sum(
         1 for r in importaveis if (r.get("endereco") or {}).get("completo")
     )
@@ -487,14 +560,19 @@ def classificar_linhas(
         if r.get("endereco_raw") and not (r.get("endereco") or {}).get("completo")
     )
 
+    _progress(bar_total)
+
     return {
         "total_linhas": len(preview_rows),
+        "linhas_ignoradas_vazias": 0,
         "total_importar": len(importaveis),
         "total_flex": contagem["mercado_livre"],
         "total_shopee": contagem["shopee"],
         "total_avulso": contagem["avulso"],
         "total_pular": sum(1 for r in preview_rows if r["acao"] == ACAO_PULAR),
         "total_erro": sum(1 for r in preview_rows if r["acao"] == ACAO_ERRO),
+        "total_erro_potencial_avulso": len(erros_potencial_avulso),
+        "erros_potencial_avulso": erros_potencial_avulso,
         "enderecos_completos": enderecos_completos,
         "enderecos_incompletos": enderecos_incompletos,
         "linhas": preview_rows,
@@ -508,12 +586,21 @@ def preview_importacao(
     base_nome: str,
     content: bytes,
     filename: str = "",
+    on_progress: Optional[ProgressCallback] = None,
 ) -> Dict[str, Any]:
-    linhas = ler_linhas_arquivo(content, filename)
+    linhas, ignoradas_vazias = ler_linhas_arquivo(content, filename)
+    if on_progress:
+        on_progress(0, len(linhas))
     result = classificar_linhas(
-        db, sub_base=sub_base, base_nome=base_nome, linhas=linhas, consultar_cep=True
+        db,
+        sub_base=sub_base,
+        base_nome=base_nome,
+        linhas=linhas,
+        consultar_cep=True,
+        on_progress=on_progress,
     )
     result["base"] = (base_nome or "").strip()
+    result["linhas_ignoradas_vazias"] = int(ignoradas_vazias)
     return result
 
 
@@ -583,7 +670,12 @@ def confirmar_importacao(
     base_nome: str,
     data_operacao: date,
     linhas: Sequence[Dict[str, Any]],
+    on_progress: Optional[ProgressCallback] = None,
 ) -> Dict[str, Any]:
+    def _progress(done: int, total: int) -> None:
+        if on_progress:
+            on_progress(int(done), int(total))
+
     exigir_modo(db, sub_base, "codigo")
     base = (base_nome or "").strip()
     if not base:
@@ -632,8 +724,21 @@ def confirmar_importacao(
                 "cliente": str(r.get("cliente") or "").strip(),
             }
         )
+    n_in = max(len(raw_linhas), 1)
+    # Reserva metade do progresso para classificar e metade para gravar (evita % cair).
+    estimated_total = n_in * 2
+    _progress(0, estimated_total)
+
+    def _on_classify(done: int, total: int) -> None:
+        _progress(min(done, n_in), estimated_total)
+
     classified = classificar_linhas(
-        db, sub_base=sub_base, base_nome=base, linhas=raw_linhas, consultar_cep=False
+        db,
+        sub_base=sub_base,
+        base_nome=base,
+        linhas=raw_linhas,
+        consultar_cep=False,
+        on_progress=_on_classify,
     )
     for row in classified["linhas"]:
         pacote_key = str(row.get("pacote") or "").strip().upper()
@@ -652,6 +757,10 @@ def confirmar_importacao(
     geocode_ids: List[int] = []
     avulso_ids: List[int] = []
     avulso_valores_por_saida: Dict[int, Dict[str, str]] = {}
+
+    n_write = len(a_gravar)
+    overall_total = max(estimated_total, n_in + max(n_write, 1))
+    _progress(n_in, overall_total)
 
     if not a_gravar:
         totais = obter_totais_por_nome_base(
@@ -673,6 +782,7 @@ def confirmar_importacao(
                 id_exec_existente = int(exec_existente.id_execucao)
         except HTTPException:
             pass
+        _progress(overall_total, overall_total)
         return {
             "inseridos": 0,
             "adotados": 0,
@@ -724,7 +834,7 @@ def confirmar_importacao(
             motivo_excepcional="importacao_planilha",
         )
 
-    for row in a_gravar:
+    for write_idx, row in enumerate(a_gravar):
         serv_key = row["servico_key"] or "avulso"
         cliente = row.get("cliente")
         endereco = row.get("endereco")
@@ -768,6 +878,7 @@ def confirmar_importacao(
             )
             if endereco and (endereco.get("rua") or endereco.get("endereco_formatado")):
                 geocode_ids.append(int(saida.id_saida))
+            _progress(n_in + write_idx + 1, overall_total)
             continue
 
         # IMPORTAR novo
@@ -831,6 +942,7 @@ def confirmar_importacao(
         )
         if endereco and (endereco.get("rua") or endereco.get("endereco_formatado")):
             geocode_ids.append(int(saida.id_saida))
+        _progress(n_in + write_idx + 1, overall_total)
 
     # persiste campos avulso (mesmo conjunto de valores por saída — pode variar por linha)
     if avulso_valores_por_saida and campos_cfg:
@@ -872,6 +984,7 @@ def confirmar_importacao(
             status_base = "coletado"
 
     db.commit()
+    _progress(overall_total, overall_total)
 
     totais = obter_totais_por_nome_base(
         db, sub_base=sub_base, base_nome=base, data_operacao=data_operacao

@@ -118,9 +118,10 @@ def _exigir_coleta_habilitada(db: Session, sub_base: str) -> str:
 
 def _validar_data_edicao(current_user: User, data_operacao: date, origem_cliente: str) -> None:
     """Dia passado: somente root/admin/operador (0–2). Web e app permitidos."""
-    if data_operacao > date.today():
+    hoje = hoje_operacao()
+    if data_operacao > hoje:
         raise HTTPException(422, "Não é permitido lançar coleta em data futura.")
-    if data_operacao == date.today():
+    if data_operacao == hoje:
         return
     if not _admin(current_user):
         raise HTTPException(403, "O usuário pode alterar somente coletas do dia atual.")
@@ -158,7 +159,7 @@ def _somar_g_categorias(atual: Optional[dict], delta: Optional[dict]) -> Optiona
 
 class ContribuicaoManualIn(BaseModel):
     base_id: int
-    data_operacao: date = Field(default_factory=date.today)
+    data_operacao: Optional[date] = None
     executor_user_id: Optional[int] = None
     shopee: int = Field(default=0, ge=0)
     mercado_livre: int = Field(default=0, ge=0)
@@ -335,7 +336,7 @@ def _participantes_resumo(
                 "sem_volume": bool(item.sem_volume),
                 "valor_total": str(valor),
                 "pode_editar": (
-                    (item.user_id == current_user.id and execucao.data_operacao == date.today())
+                    (item.user_id == current_user.id and execucao.data_operacao == hoje_operacao())
                     or is_root
                 )
                 and modo in ("coleta_manual", "ambos"),
@@ -370,7 +371,7 @@ def _serializar_execucao(execucao: ColetaExecucao, current_user: User, participa
                 status=getattr(p, "status", "finalizado"),
                 versao=p.versao,
                 total=_quantidade_total(p),
-                pode_editar=(p.user_id == current_user.id and execucao.data_operacao == date.today())
+                pode_editar=(p.user_id == current_user.id and execucao.data_operacao == hoje_operacao())
                 or is_root,
             )
         )
@@ -466,7 +467,7 @@ def obter_configuracao(
 
 @router.get("/situacao")
 def consultar_situacao_bases(
-    data_operacao: date = Query(default_factory=date.today),
+    data_operacao: date = Query(default_factory=hoje_operacao),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -591,7 +592,7 @@ def consultar_situacao_bases(
 @router.get("/bases/{base_id}/resumo")
 def consultar_resumo_base(
     base_id: int,
-    data_operacao: date = Query(default_factory=date.today),
+    data_operacao: date = Query(default_factory=hoje_operacao),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -609,7 +610,7 @@ def consultar_resumo_base(
 @router.get("/leituras")
 def consultar_leituras_coleta(
     base_id: int = Query(...),
-    data_operacao: date = Query(default_factory=date.today),
+    data_operacao: date = Query(default_factory=hoje_operacao),
     limit: int = Query(40, ge=1, le=100),
     cursor: Optional[str] = Query(default=None),
     somente_minhas: bool = Query(default=False),
@@ -738,10 +739,11 @@ def iniciar_coleta(
     exigir_modo(db, sub_base, body.metodo)
     base = resolver_base(db, sub_base, base_id=base_id)
     executor, motoboy_id = resolver_executor(db, current_user)
-    data_operacao = body.data_operacao or date.today()
-    if data_operacao > date.today():
+    hoje = hoje_operacao()
+    data_operacao = body.data_operacao or hoje
+    if data_operacao > hoje:
         raise HTTPException(422, "Não é permitido iniciar coleta em data futura.")
-    retroativo = data_operacao < date.today()
+    retroativo = data_operacao < hoje
     if retroativo and not _admin(current_user):
         raise HTTPException(403, "O usuário pode iniciar coleta somente no dia atual.")
     if retroativo:
@@ -971,7 +973,8 @@ def lancar_manual(
     else:
         exigir_modo(db, sub_base, "coleta_manual")
         modo_execucao = "coleta_manual"
-    _validar_data_edicao(current_user, body.data_operacao, body.origem_cliente)
+    data_operacao = body.data_operacao or hoje_operacao()
+    _validar_data_edicao(current_user, data_operacao, body.origem_cliente)
     if body.client_request_id:
         existente_request = db.scalar(
             select(ColetaExecucaoParticipante).where(
@@ -990,14 +993,14 @@ def lancar_manual(
         db,
         sub_base=sub_base,
         base_nome=base.base,
-        data_operacao=body.data_operacao,
+        data_operacao=data_operacao,
         motoboy_id=motoboy_id,
     )
     execucao = obter_ou_criar_execucao(
         db,
         sub_base=sub_base,
         base=base,
-        data_operacao=body.data_operacao,
+        data_operacao=data_operacao,
         modo=modo_execucao,
     )
     if body.sem_volume:
@@ -1006,7 +1009,7 @@ def lancar_manual(
             execucao=execucao,
             base_nome=base.base,
             sub_base=sub_base,
-            data_operacao=body.data_operacao,
+            data_operacao=data_operacao,
         )
     existente = db.scalar(
         select(ColetaExecucaoParticipante).where(
@@ -1283,8 +1286,8 @@ def corrigir_quantidades_participante(
 
 @router.get("/", response_model=list[ExecucaoOut])
 def listar_execucoes(
-    data_inicio: date = Query(default_factory=date.today),
-    data_fim: date = Query(default_factory=date.today),
+    data_inicio: date = Query(default_factory=hoje_operacao),
+    data_fim: date = Query(default_factory=hoje_operacao),
     somente_minhas: bool = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),

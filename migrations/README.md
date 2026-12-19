@@ -1,5 +1,15 @@
 # Migrações
 
+## staff_inbox_itens.sql
+
+**Obrigatória antes** do deploy da inbox de Avisos para staff (admin/root/operador/coletador).
+Sem ela a API responde **500** ao listar, marcar ou limpar os avisos do staff no app.
+Aditiva e idempotente.
+
+```bash
+psql "$DATABASE_URL" -f migrations/staff_inbox_itens.sql
+```
+
 ## motoboy_inbox_itens.sql
 
 **Obrigatória antes** do deploy da inbox unificada em Avisos (comunicados, transferências,

@@ -2,15 +2,20 @@
 from __future__ import annotations
 
 import re
+import threading
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
 
 from cep_routes import _fetch_brasilapi, _fetch_viacep
 from geocode_utils import normalize_cep
 
+CEP_PREFETCH_WORKERS = 12
+# Timeout curto só no import em lote (o GET /cep da API usa o default da rota).
+CEP_IMPORT_TIMEOUT_SEC = 3
+
 _CEP_RE = re.compile(r"(\d{5}-?\d{3})\s*$")
-_UF_RE = re.compile(r"(?:^|[\s,\-])([A-Za-z]{2})\s*$")
 _NUM_RE = re.compile(
     r"(?i)(?:^|\s)(?:n[º°o]\.?\s*)?"
     r"(\d+(?:-[A-Za-z0-9]+)?[A-Za-z]?(?:/[A-Za-z0-9]+)?|s/?n\.?)"
@@ -31,6 +36,7 @@ _COMPL_HINTS = (
 )
 
 _CEP_CACHE: Dict[str, Optional[Dict[str, str]]] = {}
+_CEP_CACHE_LOCK = threading.Lock()
 
 
 def _strip_accents(text: str) -> str:
@@ -71,21 +77,34 @@ class EnderecoSeparado:
         }
 
 
-def consultar_cep(cep: str) -> Optional[Dict[str, str]]:
-    """Consulta CEP com cache em memória (ViaCEP → BrasilAPI)."""
+def consultar_cep(
+    cep: str,
+    *,
+    timeout: Optional[float] = None,
+    fallback_brasilapi: bool = True,
+) -> Optional[Dict[str, str]]:
+    """Consulta CEP com cache em memória (ViaCEP → BrasilAPI opcional)."""
     digits = normalize_cep(cep)
     if len(digits) != 8:
         return None
-    if digits in _CEP_CACHE:
-        return _CEP_CACHE[digits]
-    data = _fetch_viacep(digits)
+    with _CEP_CACHE_LOCK:
+        if digits in _CEP_CACHE:
+            return _CEP_CACHE[digits]
+
+    data = _fetch_viacep(digits, timeout=timeout)
     fonte = "viacep"
-    if data is None:
-        data = _fetch_brasilapi(digits)
+    if data is None and fallback_brasilapi:
+        data = _fetch_brasilapi(digits, timeout=timeout)
         fonte = "brasilapi"
+
     if not isinstance(data, dict):
-        _CEP_CACHE[digits] = None
-        return None
+        with _CEP_CACHE_LOCK:
+            # Não sobrescrever sucesso de outra thread com None.
+            existing = _CEP_CACHE.get(digits)
+            if existing is not None:
+                return existing
+            _CEP_CACHE[digits] = None
+            return None
     out = {
         "cep": digits,
         "logradouro": str(data.get("logradouro") or "").strip(),
@@ -94,8 +113,62 @@ def consultar_cep(cep: str) -> Optional[Dict[str, str]]:
         "uf": str(data.get("uf") or "").strip().upper()[:2],
         "fonte": fonte,
     }
-    _CEP_CACHE[digits] = out
-    return out
+    with _CEP_CACHE_LOCK:
+        # Outra thread pode ter preenchido no meio — preferir o que já está no cache.
+        if digits in _CEP_CACHE and _CEP_CACHE[digits] is not None:
+            return _CEP_CACHE[digits]
+        _CEP_CACHE[digits] = out
+        return out
+
+
+def prefetch_ceps(
+    ceps: Iterable[str],
+    *,
+    max_workers: int = CEP_PREFETCH_WORKERS,
+    timeout: float = CEP_IMPORT_TIMEOUT_SEC,
+    on_progress: Optional[Any] = None,
+) -> int:
+    """Consulta CEPs únicos em paralelo e preenche o cache. Retorna quantos foram buscados.
+
+    on_progress(done, total) é opcional — usado para a barra não ficar parada no prefetch.
+    """
+    uniq = sorted({normalize_cep(c) for c in ceps if len(normalize_cep(c)) == 8})
+    with _CEP_CACHE_LOCK:
+        pending = [c for c in uniq if c not in _CEP_CACHE]
+    if not pending:
+        return 0
+    workers = max(1, min(int(max_workers or CEP_PREFETCH_WORKERS), len(pending)))
+    total_pending = len(pending)
+    done_count = 0
+    done_lock = threading.Lock()
+
+    def _one(cep: str) -> None:
+        nonlocal done_count
+        # Import: só ViaCEP (sem BrasilAPI) para falhar rápido.
+        consultar_cep(cep, timeout=timeout, fallback_brasilapi=False)
+        if on_progress:
+            with done_lock:
+                done_count += 1
+                cur = done_count
+            on_progress(cur, total_pending)
+
+    if on_progress:
+        on_progress(0, total_pending)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(_one, cep) for cep in pending]
+        for fut in as_completed(futures):
+            try:
+                fut.result()
+            except Exception:  # noqa: BLE001 — cache já trata falha por CEP
+                pass
+    return len(pending)
+
+
+def clear_cep_cache() -> None:
+    """Limpa cache em memória (testes)."""
+    with _CEP_CACHE_LOCK:
+        _CEP_CACHE.clear()
 
 
 def _extrair_cep(texto: str) -> tuple[str, str]:
@@ -151,19 +224,114 @@ def _cut_suffix_ci(text: str, suffix: str) -> tuple[str, bool]:
     idx = t_n.rfind(s_n)
     if idx < 0:
         return text, False
-    # corta pelo comprimento proporcional aproximado no texto original
-    # usa busca case-insensitive no original
-    m = re.search(re.escape(suffix), text, flags=re.I)
-    if not m:
-        # fallback: corta pelo índice normalizado (pode falhar com acentos)
-        return text[:idx].rstrip(" ,.-"), True
-    # pega a última ocorrência
+    # pega a última ocorrência no original (case-insensitive)
     last = None
     for m in re.finditer(re.escape(suffix), text, flags=re.I):
         last = m
     if last is None:
-        return text, False
+        # fallback: corta pelo índice normalizado (pode falhar com acentos)
+        return text[:idx].rstrip(" ,.-"), True
     return text[: last.start()].rstrip(" ,.-"), True
+
+
+_PARTICULAS_CIDADE = {"do", "da", "de", "dos", "das", "e"}
+_PREFIXOS_CIDADE = {
+    "sao",
+    "santo",
+    "santa",
+    "porto",
+    "belo",
+    "rio",
+    "nova",
+    "novo",
+    "campo",
+    "feira",
+    "passo",
+    "montes",
+}
+_SUFIXOS_CIDADE_2 = {
+    "paulo",
+    "janeiro",
+    "horizonte",
+    "preto",
+    "claro",
+    "grande",
+    "velho",
+    "alegre",
+    "cruz",
+    "vista",
+    "andre",
+    "bernardo",
+    "goncalo",
+    "luis",
+    "luiz",
+    "campos",
+}
+
+
+def _cidade_token_count(tokens: list[str]) -> int:
+    """Quantos tokens finais formam a cidade (heurística BR)."""
+    n = len(tokens)
+    if n <= 1:
+        return n
+    last = _norm(tokens[-1])
+    prev = _norm(tokens[-2])
+
+    # São José do Rio Preto (5 tokens)
+    if (
+        n >= 5
+        and last == "preto"
+        and prev == "rio"
+        and _norm(tokens[-3]) == "do"
+        and _norm(tokens[-4]) == "jose"
+        and _norm(tokens[-5]) in {"sao", "santo"}
+    ):
+        return 5
+
+    # São José dos Campos (4: São José dos Campos)
+    if n >= 4 and prev in _PARTICULAS_CIDADE:
+        t3 = _norm(tokens[-3])
+        t4 = _norm(tokens[-4])
+        if t3 in {"jose", "joao"} and t4 in {"sao", "santo"}:
+            return 4
+
+    # São Bernardo do Campo
+    if (
+        n >= 4
+        and last == "campo"
+        and prev in _PARTICULAS_CIDADE
+        and _norm(tokens[-3]) == "bernardo"
+        and _norm(tokens[-4]) in {"sao", "santo"}
+    ):
+        return 4
+
+    # Rio de Janeiro / Poços de Caldas (3) — não engolir o bairro anterior
+    if n >= 3 and prev in _PARTICULAS_CIDADE:
+        return 3
+
+    # São Paulo / Belo Horizonte / …
+    if prev in _PREFIXOS_CIDADE or last in _SUFIXOS_CIDADE_2:
+        return 2
+
+    return 1
+
+
+def _guess_bairro_cidade(resto: str) -> tuple[str, str]:
+    """Heurística LogManager: '... Bairro Cidade' no trecho após o número.
+
+    Fallback quando ViaCEP falha. Com consultar=True + prefetch, o CEP prevalece.
+    """
+    tokens = [t.rstrip(".,;") for t in re.split(r"\s+", (resto or "").strip()) if t]
+    if not tokens:
+        return "", ""
+    if len(tokens) == 1:
+        # Ambíguo: preferimos cidade vazia para forçar CEP se necessário.
+        return tokens[0], ""
+
+    cidade_n = _cidade_token_count(tokens)
+    cidade = " ".join(tokens[-cidade_n:]).strip()
+    bairro = " ".join(tokens[:-cidade_n]).strip()
+    return bairro, cidade
 
 
 def _separar_bairro_cidade_complemento(
@@ -186,13 +354,18 @@ def _separar_bairro_cidade_complemento(
         text_sem_cidade, ok = _cut_suffix_ci(text, cidade)
         if not ok:
             text_sem_cidade = text
+    else:
+        # LogManager: cidade no final do trecho — extrai antes do complemento.
+        bairro_g, cidade_g = _guess_bairro_cidade(text)
+        if cidade_g:
+            cidade = cidade_g
+            text_sem_cidade = bairro_g
 
     if bairro:
         bairro_n = _norm(bairro)
         rest_n = _norm(text_sem_cidade)
         if bairro_n and bairro_n in rest_n:
             before, _ = _cut_suffix_ci(text_sem_cidade, bairro)
-            # também tenta remover do início
             if _norm(before) == rest_n:
                 m = re.search(re.escape(bairro), text_sem_cidade, flags=re.I)
                 if m:
@@ -205,7 +378,6 @@ def _separar_bairro_cidade_complemento(
             # CEP trouxe bairro diferente do texto — usa o texto como bairro
             bairro = text_sem_cidade
     else:
-        # sem bairro do CEP: detecta complemento por palavras-chave
         lower = _norm(text_sem_cidade)
         split_at = -1
         for hint in _COMPL_HINTS:
@@ -213,14 +385,10 @@ def _separar_bairro_cidade_complemento(
             if idx >= 0 and (split_at < 0 or idx < split_at):
                 split_at = idx
         if split_at > 0:
-            # bairro antes do complemento
-            # reconstruir com comprimento aproximado
             bairro = text_sem_cidade[:split_at].rstrip(" ,.-")
             complemento = text_sem_cidade[split_at:].strip(" ,.-")
         elif split_at == 0:
-            # começa com complemento; tenta achar bairro depois (ex.: Bl 10 Jardim X)
             tokens = text_sem_cidade.split()
-            # se houver "Jardim/Vila/Parque", corta ali
             bairro_start = None
             for i, tok in enumerate(tokens):
                 if _norm(tok) in {"jardim", "vila", "parque", "residencial", "conjunto", "bairro"}:
@@ -252,50 +420,7 @@ def montar_endereco_formatado(
     return ", ".join(parts)
 
 
-def separar_endereco(texto: str, *, consultar: bool = True) -> EnderecoSeparado:
-    """Separa endereço em linha única no padrão LogManager."""
-    out = EnderecoSeparado()
-    raw = re.sub(r"\s+", " ", (texto or "").strip())
-    if not raw:
-        out.erros.append("Endereço vazio.")
-        return out
-
-    cep, sem_cep = _extrair_cep(raw)
-    out.cep = f"{cep[:5]}-{cep[5:]}" if len(cep) == 8 else cep
-
-    uf, sem_uf = _extrair_uf(sem_cep)
-    out.estado = uf
-
-    cidade_cep = ""
-    bairro_cep = ""
-    logradouro_cep = ""
-    if consultar and len(cep) == 8:
-        info = consultar_cep(cep)
-        if info:
-            cidade_cep = info.get("localidade") or ""
-            bairro_cep = info.get("bairro") or ""
-            logradouro_cep = info.get("logradouro") or ""
-            out.fonte_cep = info.get("fonte")
-            if not out.estado and info.get("uf"):
-                out.estado = info["uf"]
-
-    rua, numero, resto = _extrair_numero(sem_uf)
-    if not rua and logradouro_cep:
-        rua = logradouro_cep
-    out.rua = rua
-    out.numero = numero
-
-    complemento, bairro, cidade = _separar_bairro_cidade_complemento(
-        resto, cidade_cep=cidade_cep, bairro_cep=bairro_cep
-    )
-    out.complemento = complemento
-    out.bairro = bairro
-    out.cidade = cidade or cidade_cep
-
-    # se ainda sem cidade e o resto inteiro parece cidade
-    if not out.cidade and not numero and sem_uf:
-        out.cidade = sem_uf
-
+def _marcar_completo(out: EnderecoSeparado) -> None:
     out.endereco_formatado = montar_endereco_formatado(
         rua=out.rua,
         numero=out.numero,
@@ -313,6 +438,7 @@ def separar_endereco(texto: str, *, consultar: bool = True) -> EnderecoSeparado:
         and out.estado
         and len(normalize_cep(out.cep)) == 8
     )
+    out.erros = [e for e in out.erros if not str(e).startswith("Endereço incompleto")]
     if not out.completo:
         faltam = []
         if not out.rua:
@@ -329,4 +455,91 @@ def separar_endereco(texto: str, *, consultar: bool = True) -> EnderecoSeparado:
             faltam.append("CEP")
         if faltam:
             out.erros.append("Endereço incompleto: " + ", ".join(faltam) + ".")
+
+
+def _aplicar_info_cep(out: EnderecoSeparado, info: Dict[str, str], *, resto: str, sem_uf: str) -> None:
+    cidade_cep = info.get("localidade") or ""
+    bairro_cep = info.get("bairro") or ""
+    logradouro_cep = info.get("logradouro") or ""
+    out.fonte_cep = info.get("fonte")
+    if not out.estado and info.get("uf"):
+        out.estado = info["uf"]
+    if not out.rua and logradouro_cep:
+        out.rua = logradouro_cep
+    complemento, bairro, cidade = _separar_bairro_cidade_complemento(
+        resto, cidade_cep=cidade_cep, bairro_cep=bairro_cep
+    )
+    out.complemento = complemento
+    out.bairro = bairro
+    out.cidade = cidade or cidade_cep
+    if not out.cidade and not out.numero and sem_uf:
+        out.cidade = sem_uf
+
+
+def extrair_cep_do_texto(texto: str) -> str:
+    """CEP normalizado (8 dígitos) ou string vazia."""
+    cep, _ = _extrair_cep(re.sub(r"\s+", " ", (texto or "").strip()))
+    return cep if len(cep) == 8 else ""
+
+
+def _cidade_ambigua_para_cep(end: EnderecoSeparado) -> bool:
+    """Completo pela heurística, mas cidade parece fragmento (ex.: Vila + Nova)."""
+    cidade_toks = [t for t in (end.cidade or "").split() if t]
+    if len(cidade_toks) != 1:
+        return False
+    c = _norm(cidade_toks[0])
+    # Prefixo/sufixo típico de cidade composta BR — sozinho é suspeito.
+    return c in _SUFIXOS_CIDADE_2 or c in _PREFIXOS_CIDADE
+
+
+def endereco_precisa_cep(end: EnderecoSeparado) -> bool:
+    """True quando vale consultar ViaCEP (incompleto ou cidade ambígua)."""
+    if len(normalize_cep(end.cep)) != 8:
+        return False
+    if not end.completo:
+        return True
+    return _cidade_ambigua_para_cep(end)
+
+
+def separar_endereco(texto: str, *, consultar: bool = True) -> EnderecoSeparado:
+    """Separa endereço em linha única no padrão LogManager.
+
+    Com consultar=True: ViaCEP se incompleto ou cidade ambígua (híbrido).
+    Prefetch no import aquece o cache desses CEPs. GET /cep da API não usa este caminho.
+    """
+    out = EnderecoSeparado()
+    raw = re.sub(r"\s+", " ", (texto or "").strip())
+    if not raw:
+        out.erros.append("Endereço vazio.")
+        return out
+
+    cep, sem_cep = _extrair_cep(raw)
+    out.cep = f"{cep[:5]}-{cep[5:]}" if len(cep) == 8 else cep
+
+    uf, sem_uf = _extrair_uf(sem_cep)
+    out.estado = uf
+
+    rua, numero, resto = _extrair_numero(sem_uf)
+    out.rua = rua
+    out.numero = numero
+
+    complemento, bairro, cidade = _separar_bairro_cidade_complemento(resto)
+    out.complemento = complemento
+    out.bairro = bairro
+    out.cidade = cidade
+
+    if not out.cidade and not numero and sem_uf:
+        out.cidade = sem_uf
+
+    _marcar_completo(out)
+
+    # Híbrido: HTTP se incompleto ou cidade ambígua (cache hit após prefetch).
+    if consultar and endereco_precisa_cep(out):
+        info = consultar_cep(
+            cep, timeout=CEP_IMPORT_TIMEOUT_SEC, fallback_brasilapi=False
+        )
+        if info:
+            _aplicar_info_cep(out, info, resto=resto, sem_uf=sem_uf)
+            _marcar_completo(out)
+
     return out

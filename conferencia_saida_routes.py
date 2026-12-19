@@ -42,6 +42,7 @@ from saida_sessao_service import (
     finalizar_sessao,
     fluxo_confirmacao_ativo,
     hoje_operacional,
+    obter_sessao_aberta,
     recuperar_sessao_aberta_staff,
     visoes_conferencia_sessao,
 )
@@ -365,8 +366,6 @@ def confirmar_leitura(
     staff_sem_sessao = False
     houve_virada = False
     if fluxo_sessao:
-        from saida_sessao_service import obter_sessao_aberta
-
         # Staff root/admin/operador (0–2): se não há sessão ABERTA (bip sem sessão
         # ou sessão já encerrada), cai na conferência do dia.
         # Coletador (3) continua exigindo sessão aberta.
@@ -443,6 +442,40 @@ def confirmar_leitura(
             except Exception as e:
                 db.rollback()
                 raise HTTPException(500, f"Erro ao finalizar sessão de leitura: {e}")
+
+            # Push Pacote atribuído só no Finalizar (bip em AGUARDANDO não notifica).
+            try:
+                from saida_transferencia_service import notificar_atribuicao_staff
+
+                saidas_sessao = list(
+                    db.scalars(
+                        select(Saida)
+                        .join(
+                            SaidaSessaoItem,
+                            SaidaSessaoItem.id_saida == Saida.id_saida,
+                        )
+                        .where(
+                            SaidaSessaoItem.sessao_id == int(sessao.id),
+                            SaidaSessaoItem.ativo_operacional.is_(True),
+                            Saida.sub_base == sub_base,
+                            Saida.motoboy_id == int(body.motoboy_id),
+                        )
+                        .order_by(SaidaSessaoItem.id)
+                    ).all()
+                )
+                for saida_item in saidas_sessao:
+                    notificar_atribuicao_staff(
+                        db,
+                        sub_base=sub_base,
+                        saida=saida_item,
+                        autor_user_id=int(current_user.id),
+                        motoboy_destino_id=int(body.motoboy_id),
+                    )
+                if saidas_sessao:
+                    db.commit()
+            except Exception:
+                db.rollback()
+                # Finalizar já commitou; falha de push não reverte a sessão.
 
             nome = carregar_nomes_motoboy(db, [int(body.motoboy_id)]).get(
                 int(body.motoboy_id), f"Motoboy {body.motoboy_id}"
@@ -555,8 +588,13 @@ def confirmar_leitura(
                     "sub_base": sub_base,
                 },
             )
+            db.commit()
         except Exception:
-            pass
+            import logging
+
+            logging.getLogger(__name__).exception(
+                "push_reconferir_failed motoboy_id=%s", getattr(body, "motoboy_id", None)
+            )
 
     return ConfirmarLeituraOut(
         motoboy_id=int(body.motoboy_id),
