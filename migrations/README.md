@@ -1,5 +1,17 @@
 # Migrações
 
+## owner_criado_em.sql
+
+**Obrigatória antes** do deploy da data de criação do owner, da felicitação de parceria e dos alertas do root.
+Sem ela a API responde **500** em `/auth/me` e na listagem de owners, porque o modelo já lê `owner.criado_em`.
+Aditiva e idempotente. Não preenche datas do legado.
+
+```bash
+psql "$DATABASE_URL" -f migrations/owner_criado_em.sql
+```
+
+A carga inicial fica em `migrations/owner_criado_em_backfill.sql`. Só executar com autorização, depois de conferir o `SELECT` das sub-bases.
+
 ## staff_inbox_itens.sql
 
 **Obrigatória antes** do deploy da inbox de Avisos para staff (admin/root/operador/coletador).

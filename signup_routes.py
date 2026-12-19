@@ -15,6 +15,7 @@ from db import get_db
 from name_normalizer import normalize_person_name
 from auth import get_password_hash
 from models import Owner, User, BaseSellerDados
+from aniversario_greeting import hoje_sao_paulo
 
 router = APIRouter(prefix="/public", tags=["Public Signup"])
 
@@ -159,6 +160,7 @@ def public_signup(
             nome_fantasia=nome_fantasia_db,
             ativo=True,
             ignorar_coleta=False,
+            criado_em=hoje_sao_paulo(),
         )
         db.add(owner)
         db.flush()
