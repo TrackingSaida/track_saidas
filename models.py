@@ -1846,6 +1846,25 @@ class MotoboyInboxItem(Base):
     criado_em = Column(DateTime(timezone=False), server_default=func.now(), nullable=False)
 
 
+class StaffInboxItem(Base):
+    __tablename__ = "staff_inbox_itens"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    user_id = Column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    sub_base = Column(Text, nullable=False)
+    kind = Column(Text, nullable=False)
+    titulo = Column(Text, nullable=False)
+    mensagem = Column(Text, nullable=False)
+    lido_em = Column(DateTime(timezone=False), nullable=True)
+    ref_tipo = Column(Text, nullable=True)
+    ref_id = Column(BigInteger, nullable=True)
+    codigo = Column(Text, nullable=True)
+    id_saida = Column(BigInteger, nullable=True)
+    payload_json = Column(Text, nullable=True)
+    chave_dedupe = Column(Text, nullable=True)
+    criado_em = Column(DateTime(timezone=False), server_default=func.now(), nullable=False)
+
+
 class AvisoBase(Base):
     __tablename__ = "avisos_base"
 
