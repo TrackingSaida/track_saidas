@@ -82,18 +82,54 @@ def encerrar_sessao_aberta_outro_dia(
     *,
     user_id: Optional[int],
 ) -> SaidaSessao:
-    """Encerra ABERTA de outro data_ref: finaliza com itens ou cancela se vazia."""
+    """Encerra ABERTA de outro data_ref: finaliza com itens ou cancela se vazia.
+
+    Quando finaliza com itens, dispara o mesmo push de atribuição do Finalizar
+    (confirmar_leitura), para a virada de dia não silenciar a notificação.
+    """
     if sessao.estado != ESTADO_ABERTA:
         return sessao
     itens = _itens_operacionais(db, sessao)
     if itens:
-        return finalizar_sessao(
+        finalizada = finalizar_sessao(
             db,
             sub_base=sessao.sub_base,
             motoboy_id=int(sessao.motoboy_id),
             user_id=user_id,
             sessao_id=int(sessao.id),
         )
+        if finalizada.estado == ESTADO_FINALIZADA:
+            try:
+                from saida_transferencia_service import notificar_atribuicao_staff
+
+                saidas_sessao = list(
+                    db.scalars(
+                        select(Saida)
+                        .join(
+                            SaidaSessaoItem,
+                            SaidaSessaoItem.id_saida == Saida.id_saida,
+                        )
+                        .where(
+                            SaidaSessaoItem.sessao_id == int(finalizada.id),
+                            SaidaSessaoItem.ativo_operacional.is_(True),
+                            Saida.sub_base == finalizada.sub_base,
+                            Saida.motoboy_id == int(finalizada.motoboy_id),
+                        )
+                        .order_by(SaidaSessaoItem.id)
+                    ).all()
+                )
+                for saida_item in saidas_sessao:
+                    notificar_atribuicao_staff(
+                        db,
+                        sub_base=finalizada.sub_base,
+                        saida=saida_item,
+                        autor_user_id=user_id,
+                        motoboy_destino_id=int(finalizada.motoboy_id),
+                    )
+            except Exception:
+                # Virada já persistiu a sessão; falha de push não reverte o encerramento.
+                pass
+        return finalizada
     now = datetime.utcnow()
     sessao.estado = ESTADO_CANCELADA
     sessao.cancelada_em = now

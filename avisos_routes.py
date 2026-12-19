@@ -69,6 +69,34 @@ def get_current_motoboy_avisos(
     return ensure_motoboy_session(db, user)
 
 
+def get_current_inbox_user(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> User:
+    """Motoboy (role 4) ou staff da base (roles 0–3) pode usar a caixa de avisos."""
+    role = _role(user)
+    if role == 4:
+        return ensure_motoboy_session(db, user)
+    if role in (0, 1, 2, 3):
+        _require_sub_base(user)
+        return user
+    raise HTTPException(403, "Acesso restrito.")
+
+
+def _is_staff_inbox(user: User) -> bool:
+    return _role(user) in (0, 1, 2, 3)
+
+
+def _staff_user_id(user: User) -> int:
+    try:
+        uid = int(user.id)
+    except (TypeError, ValueError):
+        raise HTTPException(401, "Usuário inválido.")
+    if uid <= 0:
+        raise HTTPException(401, "Usuário inválido.")
+    return uid
+
+
 class AvisoCreateIn(BaseModel):
     titulo: str = Field(..., min_length=1, max_length=120)
     mensagem: str = Field(..., min_length=1, max_length=MENSAGEM_MAX_LEN)
@@ -144,6 +172,16 @@ class AvisoMotoboyOut(BaseModel):
 
 class UnreadCountOut(BaseModel):
     unread_count: int
+
+
+class MarcarTodosLidosOut(BaseModel):
+    ok: bool = True
+    marked: int = 0
+
+
+class LimparInboxOut(BaseModel):
+    ok: bool = True
+    removed: int = 0
 
 
 def _check_rate_limit(db: Session, *, sub_base: str, user_id: int) -> None:
@@ -460,10 +498,19 @@ def _inbox_row_to_out(item: dict) -> AvisoMotoboyOut:
 @mobile_router.get("", response_model=List[AvisoMotoboyOut])
 def listar_avisos_motoboy(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_motoboy_avisos),
+    current_user: User = Depends(get_current_inbox_user),
 ):
-    """Feed unificado: inbox (7 dias) + comunicados da base ainda sem espelho."""
+    """Feed unificado: inbox (2 dias) + comunicados da base ainda sem espelho."""
     from motoboy_inbox_service import REF_AVISO, listar_inbox
+
+    if _is_staff_inbox(current_user):
+        from staff_inbox_service import listar_inbox as listar_inbox_staff
+
+        sub_base = _require_sub_base(current_user)
+        inbox = listar_inbox_staff(
+            db, user_id=_staff_user_id(current_user), sub_base=sub_base, limit=100
+        )
+        return [_inbox_row_to_out(i) for i in inbox]
 
     motoboy_id = _require_motoboy(current_user)
     sub_base = _require_sub_base(current_user)
@@ -476,12 +523,14 @@ def listar_avisos_motoboy(
     out = [_inbox_row_to_out(i) for i in inbox]
 
     # Cutover: comunicados recentes ainda não gravados na inbox.
+    # Só não-lidos: após Limpar/marcar lido, não reaparecem no feed.
     rows = db.execute(
         select(AvisoBase, AvisoDestinatario)
         .join(AvisoDestinatario, AvisoDestinatario.aviso_id == AvisoBase.id)
         .where(
             AvisoBase.sub_base == sub_base,
             AvisoDestinatario.motoboy_id == motoboy_id,
+            AvisoDestinatario.lido_em.is_(None),
             AvisoBase.criado_em >= _aviso_ttl_cutoff(),
         )
         .order_by(AvisoBase.criado_em.desc())
@@ -498,8 +547,8 @@ def listar_avisos_motoboy(
                 mensagem=a.mensagem,
                 prioridade=a.prioridade,
                 criado_em=a.criado_em,
-                lido=d.lido_em is not None,
-                lido_em=d.lido_em,
+                lido=False,
+                lido_em=None,
                 kind=kind,
                 source="aviso",
                 ref_tipo=REF_AVISO,
@@ -519,10 +568,17 @@ def listar_avisos_motoboy(
 @mobile_router.get("/unread-count", response_model=UnreadCountOut)
 def unread_count_motoboy(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_motoboy_avisos),
+    current_user: User = Depends(get_current_inbox_user),
 ):
     from motoboy_inbox_service import REF_AVISO, contar_nao_lidos
     from models import MotoboyInboxItem
+
+    if _is_staff_inbox(current_user):
+        from staff_inbox_service import contar_nao_lidos as contar_staff
+
+        sub_base = _require_sub_base(current_user)
+        n = contar_staff(db, user_id=_staff_user_id(current_user), sub_base=sub_base)
+        return UnreadCountOut(unread_count=int(n))
 
     motoboy_id = _require_motoboy(current_user)
     sub_base = _require_sub_base(current_user)
@@ -557,8 +613,10 @@ def unread_count_motoboy(
 @mobile_router.get("/urgentes-pendentes", response_model=List[AvisoMotoboyOut])
 def listar_urgentes_pendentes(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_motoboy_avisos),
+    current_user: User = Depends(get_current_inbox_user),
 ):
+    if _is_staff_inbox(current_user):
+        return []
     motoboy_id = _require_motoboy(current_user)
     sub_base = _require_sub_base(current_user)
     rows = db.execute(
@@ -595,9 +653,21 @@ def listar_urgentes_pendentes(
 def marcar_inbox_lido(
     item_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_motoboy_avisos),
+    current_user: User = Depends(get_current_inbox_user),
 ):
     from motoboy_inbox_service import KIND_AVISO_BASE, KIND_AVISO_URGENTE, REF_AVISO, marcar_lido
+
+    if _is_staff_inbox(current_user):
+        from staff_inbox_service import marcar_lido as marcar_lido_staff
+
+        sub_base = _require_sub_base(current_user)
+        marcar_lido_staff(
+            db,
+            item_id=item_id,
+            user_id=_staff_user_id(current_user),
+            sub_base=sub_base,
+        )
+        return {"ok": True}
 
     motoboy_id = _require_motoboy(current_user)
     sub_base = _require_sub_base(current_user)
@@ -615,12 +685,73 @@ def marcar_inbox_lido(
     return {"ok": True}
 
 
+@mobile_router.post("/marcar-todos-lidos", response_model=MarcarTodosLidosOut)
+def marcar_todos_avisos_lidos(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_inbox_user),
+):
+    from motoboy_inbox_service import marcar_todos_lidos
+
+    if _is_staff_inbox(current_user):
+        from staff_inbox_service import marcar_todos_lidos as marcar_todos_staff
+
+        sub_base = _require_sub_base(current_user)
+        marked = marcar_todos_staff(
+            db, user_id=_staff_user_id(current_user), sub_base=sub_base
+        )
+        return MarcarTodosLidosOut(ok=True, marked=int(marked))
+
+    motoboy_id = _require_motoboy(current_user)
+    sub_base = _require_sub_base(current_user)
+    marked = marcar_todos_lidos(db, motoboy_id=motoboy_id, sub_base=sub_base)
+    return MarcarTodosLidosOut(ok=True, marked=int(marked))
+
+
+@mobile_router.post("/limpar", response_model=LimparInboxOut)
+def limpar_avisos_motoboy(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_inbox_user),
+):
+    from motoboy_inbox_service import limpar_inbox
+
+    if _is_staff_inbox(current_user):
+        from staff_inbox_service import limpar_inbox as limpar_staff
+
+        sub_base = _require_sub_base(current_user)
+        removed = limpar_staff(
+            db, user_id=_staff_user_id(current_user), sub_base=sub_base
+        )
+        return LimparInboxOut(ok=True, removed=int(removed))
+
+    motoboy_id = _require_motoboy(current_user)
+    sub_base = _require_sub_base(current_user)
+    removed = limpar_inbox(db, motoboy_id=motoboy_id, sub_base=sub_base)
+    return LimparInboxOut(ok=True, removed=int(removed))
+
+
 @mobile_router.get("/{aviso_id}", response_model=AvisoMotoboyOut)
 def obter_aviso_motoboy(
     aviso_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_motoboy_avisos),
+    current_user: User = Depends(get_current_inbox_user),
 ):
+    if _is_staff_inbox(current_user):
+        from models import StaffInboxItem
+        from staff_inbox_service import INBOX_DIAS, item_to_dict
+
+        sub_base = _require_sub_base(current_user)
+
+        row = db.scalar(
+            select(StaffInboxItem).where(
+                StaffInboxItem.id == int(aviso_id),
+                StaffInboxItem.user_id == _staff_user_id(current_user),
+                StaffInboxItem.sub_base == sub_base,
+                StaffInboxItem.criado_em >= datetime.utcnow() - timedelta(days=INBOX_DIAS),
+            )
+        )
+        if not row:
+            raise HTTPException(404, "Aviso não encontrado.")
+        return _inbox_row_to_out(item_to_dict(row))
     motoboy_id = _require_motoboy(current_user)
     sub_base = _require_sub_base(current_user)
     row = db.execute(
@@ -657,10 +788,22 @@ def obter_aviso_motoboy(
 def marcar_aviso_lido(
     aviso_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_motoboy_avisos),
+    current_user: User = Depends(get_current_inbox_user),
 ):
     from motoboy_inbox_service import REF_AVISO
     from models import MotoboyInboxItem
+
+    if _is_staff_inbox(current_user):
+        from staff_inbox_service import marcar_lido as marcar_lido_staff
+
+        sub_base = _require_sub_base(current_user)
+        marcar_lido_staff(
+            db,
+            item_id=aviso_id,
+            user_id=_staff_user_id(current_user),
+            sub_base=sub_base,
+        )
+        return {"ok": True}
 
     motoboy_id = _require_motoboy(current_user)
     sub_base = _require_sub_base(current_user)

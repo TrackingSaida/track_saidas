@@ -18,6 +18,7 @@ from models import Coleta, Entregador, BasePreco, User, Saida, Owner, BaseFecham
 from models import OwnerCobrancaItem, SaidaHistorico, SaidaDetail, Motoboy
 from leitura_manual_auth import ensure_lancar_avulso_allowed
 from saidas_routes import _gerar_codigo_avulso, _normalizar_label_avulso
+from coleta_a_coletar_service import hoje_operacao
 from coleta_operacional_service import (
     agregar_leitura,
     atualizar_status_execucao,
@@ -286,10 +287,11 @@ def _resolver_data_operacao_leitura(user: User, data_operacao: Optional[date]) -
     - Passado: somente roles 0–2.
     - Futuro: rejeitado.
     """
-    dia = data_operacao or date.today()
-    if dia > date.today():
+    hoje = hoje_operacao()
+    dia = data_operacao or hoje
+    if dia > hoje:
         raise HTTPException(422, "Não é permitido lançar coleta em data futura.")
-    if dia < date.today() and _role_int(user) not in (0, 1, 2):
+    if dia < hoje and _role_int(user) not in (0, 1, 2):
         raise HTTPException(403, "O usuário pode lançar coleta somente no dia atual.")
     return dia
 
@@ -462,7 +464,7 @@ def registrar_coleta_em_lote(
         sub_base, entregador_nome, username_entregador, entregador_id = _resolve_entregador_info(db, current_user)
 
     # Retroativo: bloqueia se o dia já está em fechamento gerado.
-    if data_operacao < date.today():
+    if data_operacao < hoje_operacao():
         from coleta_operacional_routes import _garantir_nao_fechado
         from coleta_operacional_service import resolver_executor as _resolver_executor_op
         _, motoboy_id_chk = _resolver_executor_op(db, current_user)
@@ -900,55 +902,66 @@ def registrar_coleta_em_lote(
 # Importação por planilha (CSV/XLSX) — preview → confirmar → geocode
 # ============================================================
 
-@router.post("/import/preview")
+@router.post("/import/preview", status_code=202)
 async def preview_import_coletas(
     base: str = Query(..., min_length=1),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Analisa CSV/XLSX sem gravar. Base já selecionada na tela de coleta."""
-    import anyio
-
-    from coleta_import_service import preview_importacao, read_upload
-    from db import SessionLocal
+    """Inicia análise assíncrona do CSV/XLSX. Poll em GET /import/preview/{job_id}."""
+    from coleta_import_preview_jobs import create_preview_job
+    from coleta_import_service import read_upload
 
     sub_base = _sub_base_from_token_or_422(current_user)
     exigir_modo(db, sub_base, "codigo")
     content, filename = await read_upload(file)
     base_nome = base.strip()
-
-    def _run_preview():
-        # Sessão própria no thread — Session do request não é thread-safe.
-        thread_db = SessionLocal()
-        try:
-            return preview_importacao(
-                thread_db,
-                sub_base=sub_base,
-                base_nome=base_nome,
-                content=content,
-                filename=filename,
-            )
-        finally:
-            thread_db.close()
-
-    # CEP/lookup sincronos: fora do event loop para não travar o worker.
-    return await anyio.to_thread.run_sync(_run_preview)
+    user_id = int(getattr(current_user, "id", 0) or 0)
+    if not user_id:
+        raise HTTPException(401, "Usuário inválido.")
+    job_id = create_preview_job(
+        user_id=user_id,
+        sub_base=sub_base,
+        base_nome=base_nome,
+        content=content,
+        filename=filename,
+    )
+    return {"job_id": job_id}
 
 
-@router.post("/import/confirmar")
+@router.get("/import/preview/{job_id}")
+def preview_import_coletas_status(
+    job_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Progresso e resultado do preview assíncrono."""
+    from coleta_import_preview_jobs import snapshot_preview_job
+
+    sub_base = _sub_base_from_token_or_422(current_user)
+    # Garante mesmo modo da tela de coleta.
+    exigir_modo(db, sub_base, "codigo")
+    user_id = int(getattr(current_user, "id", 0) or 0)
+    snap = snapshot_preview_job(job_id=job_id, user_id=user_id, sub_base=sub_base)
+    if not snap:
+        raise HTTPException(404, "Análise não encontrada ou expirada. Analise novamente.")
+    return snap
+
+
+@router.post("/import/confirmar", status_code=202)
 def confirmar_import_coletas(
     payload: ColetaImportConfirmIn,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Grava pacotes válidos do preview e devolve ids para geocode em lotes."""
-    from coleta_import_service import confirmar_importacao
+    """Inicia gravação assíncrona. Poll em GET /import/confirmar/{job_id}."""
+    from coleta_import_confirm_jobs import create_confirm_job
 
     sub_base = _sub_base_from_token_or_422(current_user)
     exigir_modo(db, sub_base, "codigo")
     data_operacao = _resolver_data_operacao_leitura(current_user, payload.data_operacao)
-    if data_operacao < date.today():
+    if data_operacao < hoje_operacao():
         from coleta_operacional_routes import _garantir_nao_fechado
         from coleta_operacional_service import resolver_executor as _resolver_executor_op
 
@@ -960,21 +973,35 @@ def confirmar_import_coletas(
             data_operacao=data_operacao,
             motoboy_id=motoboy_id_chk,
         )
-    try:
-        return confirmar_importacao(
-            db,
-            current_user=current_user,
-            sub_base=sub_base,
-            base_nome=payload.base.strip(),
-            data_operacao=data_operacao,
-            linhas=payload.linhas,
-        )
-    except HTTPException:
-        db.rollback()
-        raise
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(500, f"Falha ao confirmar importação: {e}")
+    user_id = int(getattr(current_user, "id", 0) or 0)
+    if not user_id:
+        raise HTTPException(401, "Usuário inválido.")
+    job_id = create_confirm_job(
+        user_id=user_id,
+        sub_base=sub_base,
+        base_nome=payload.base.strip(),
+        data_operacao=data_operacao,
+        linhas=list(payload.linhas or []),
+    )
+    return {"job_id": job_id}
+
+
+@router.get("/import/confirmar/{job_id}")
+def confirmar_import_coletas_status(
+    job_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Progresso e resultado da confirmação assíncrona."""
+    from coleta_import_confirm_jobs import snapshot_confirm_job
+
+    sub_base = _sub_base_from_token_or_422(current_user)
+    exigir_modo(db, sub_base, "codigo")
+    user_id = int(getattr(current_user, "id", 0) or 0)
+    snap = snapshot_confirm_job(job_id=job_id, user_id=user_id, sub_base=sub_base)
+    if not snap:
+        raise HTTPException(404, "Confirmação não encontrada ou expirada. Tente novamente.")
+    return snap
 
 
 @router.post("/import/geocode")
@@ -1248,7 +1275,7 @@ def criar_coleta_manual(
     _require_coleta_manual_permitida(db, sub_base)
     role_raw = getattr(current_user, "role", -1)
     role = int(role_raw) if role_raw is not None else -1
-    if role not in (0, 1, 2) and payload.data != date.today():
+    if role not in (0, 1, 2) and payload.data != hoje_operacao():
         raise HTTPException(403, "O usuário pode lançar coleta somente no dia atual.")
 
     base_norm = payload.base.strip()
@@ -1409,7 +1436,7 @@ def atualizar_coleta_manual(
     if role not in (0, 1, 2):
         if not participante_atual or participante_atual.user_id != current_user.id:
             raise HTTPException(403, "Você só pode editar seu próprio lançamento.")
-        if coleta.timestamp.date() != date.today():
+        if coleta.timestamp.date() != hoje_operacao():
             raise HTTPException(403, "O usuário pode editar somente a coleta do dia atual.")
     from coleta_operacional_routes import _garantir_nao_fechado
     _garantir_nao_fechado(

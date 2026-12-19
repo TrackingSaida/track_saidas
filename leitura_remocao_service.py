@@ -640,6 +640,30 @@ def remover_leitura_por_id(
     from saida_sessao_service import invalidar_vinculo_operacional
     from saidas_listar_service import invalidate_listar_cache
 
+    def _notificar_removido_da_carga(motoboy_id: Optional[int]) -> None:
+        """Avisa o titular antes de zerar/apagar — kind pacote_removido_carga com autor."""
+        if not motoboy_id:
+            return
+        try:
+            from saida_transferencia_service import notificar_atribuicao_pacote
+
+            nome = (getattr(current_user, "nome", None) or "").strip()
+            sobrenome = (getattr(current_user, "sobrenome", None) or "").strip()
+            composto = f"{nome} {sobrenome}".strip()
+            autor = composto or (getattr(current_user, "username", None) or "Operação")
+            notificar_atribuicao_pacote(
+                db,
+                sub_base=sub_base,
+                saida=saida,
+                autor=str(autor).strip() or "Operação",
+                motoboy_destino_id=None,
+                motoboy_origem_id=int(motoboy_id),
+                dedupe_suffix=f"remocao_leitura:{getattr(current_user, 'id', '')}",
+            )
+        except Exception:
+            # Remoção já é a fonte da verdade; falha de push não bloqueia.
+            pass
+
     fluxo = avaliacao["fluxo"]
     if fluxo == FLUXO_COLETA:
         from coleta_leituras_service import remover_leitura as remover_leitura_coleta
@@ -687,6 +711,7 @@ def remover_leitura_por_id(
         )
         _cancelar_cobranca(db, id_saida=id_saida)
         if saida.motoboy_id:
+            _notificar_removido_da_carga(saida.motoboy_id)
             encerrar_item_da_operacao_anterior(
                 db,
                 sub_base=sub_base,
@@ -724,6 +749,7 @@ def remover_leitura_por_id(
         status_novo=status_ant,
     )
     if motoboy_ant:
+        _notificar_removido_da_carga(motoboy_ant)
         encerrar_item_da_operacao_anterior(
             db,
             sub_base=sub_base,

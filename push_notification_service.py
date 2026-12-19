@@ -387,6 +387,22 @@ def send_to_staff_sub_base(
     chave_dedupe: Optional[str] = None,
 ) -> int:
     data = dict(data or {})
+    try:
+        from staff_inbox_service import registrar_para_staff_sub_base
+
+        registrar_para_staff_sub_base(
+            db,
+            sub_base=sub_base,
+            kind=tipo,
+            titulo=title,
+            mensagem=body,
+            data=data,
+            roles=roles,
+            exclude_user_id=exclude_user_id,
+            chave_dedupe=chave_dedupe,
+        )
+    except Exception:
+        logger.exception("staff_inbox_push_failed sub_base=%s tipo=%s", sub_base, tipo)
     q = select(DevicePushToken).where(
         DevicePushToken.sub_base == sub_base,
         DevicePushToken.ativo.is_(True),
