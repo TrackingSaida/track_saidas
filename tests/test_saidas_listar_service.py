@@ -5,11 +5,14 @@ from datetime import date, datetime
 from types import SimpleNamespace
 
 from saidas_listar_service import (
+    CRITERIO_DATA_ENTRADA,
+    CRITERIO_DATA_OPERACIONAL,
     MAX_LISTAR_LIMIT,
     SaidaListRow,
     build_operacional_ctx_from_historico_rows,
     clamp_listar_limit,
     filtrar_ordenar_agregar_listagem,
+    normalizar_criterio_data,
     _status_group_aliases,
 )
 
@@ -53,6 +56,7 @@ def _row(id_saida, ts, servico="Shopee", entregador="Joao", **kwargs):
         status=kwargs.get("status", "saiu"),
         base=kwargs.get("base", "DRK"),
         is_grande=kwargs.get("is_grande", False),
+        data=kwargs.get("data"),
     )
 
 
@@ -61,6 +65,18 @@ def test_clamp_listar_limit():
     assert clamp_listar_limit(50) == 50
     assert clamp_listar_limit(9999) == MAX_LISTAR_LIMIT
     assert clamp_listar_limit(-1) == 0
+
+
+def test_normalizar_criterio_data_padrao_e_valores():
+    assert normalizar_criterio_data(None) == CRITERIO_DATA_OPERACIONAL
+    assert normalizar_criterio_data("") == CRITERIO_DATA_OPERACIONAL
+    assert normalizar_criterio_data("OPERACIONAL") == CRITERIO_DATA_OPERACIONAL
+    assert normalizar_criterio_data("entrada") == CRITERIO_DATA_ENTRADA
+    try:
+        normalizar_criterio_data("outro")
+        assert False, "deveria rejeitar criterio inválido"
+    except ValueError:
+        pass
 
 
 def test_matriz_data_criacao_versus_evento_operacional():
@@ -83,6 +99,60 @@ def test_matriz_data_criacao_versus_evento_operacional():
     assert ctx[1].operacional_ts == ts_lido
     assert ctx[1].acao_label == "Leu pedido"
     assert ctx[1].executado_por == "motoboy1"
+
+
+def test_criterio_data_entrada_versus_operacional():
+    """Pedido com saidas.data em D e última ação em D+1 conta em cada critério."""
+    d = date(2026, 8, 1)
+    d1 = date(2026, 8, 2)
+    ts_criacao = datetime(2026, 8, 1, 9, 0, 0)
+    ts_acao = datetime(2026, 8, 2, 14, 30, 0)
+    rows = [_row(50, ts_criacao, servico="Shopee", data=d)]
+    historicos = [_hist(1, 50, "lido", ts_acao, user_id=3)]
+    ctx = build_operacional_ctx_from_historico_rows([50], historicos, {3: "motoboy"})
+
+    page_op, totals_op, _ = filtrar_ordenar_agregar_listagem(
+        rows, ctx, de=d1, ate=d1, limit=50, offset=0
+    )
+    assert totals_op["total"] == 1
+    assert totals_op["sumShopee"] == 1
+    assert [r.id_saida for r in page_op] == [50]
+
+    page_op_d, totals_op_d, _ = filtrar_ordenar_agregar_listagem(
+        rows, ctx, de=d, ate=d, limit=50, offset=0
+    )
+    assert totals_op_d["total"] == 0
+
+    page_ent, totals_ent, _ = filtrar_ordenar_agregar_listagem(
+        rows,
+        ctx,
+        de=d,
+        ate=d,
+        limit=50,
+        offset=0,
+        criterio_data=CRITERIO_DATA_ENTRADA,
+    )
+    assert totals_ent["total"] == 1
+    assert totals_ent["sumShopee"] == 1
+    assert [r.id_saida for r in page_ent] == [50]
+
+    page_ent_d1, totals_ent_d1, _ = filtrar_ordenar_agregar_listagem(
+        rows,
+        ctx,
+        de=d1,
+        ate=d1,
+        limit=50,
+        offset=0,
+        criterio_data=CRITERIO_DATA_ENTRADA,
+    )
+    assert totals_ent_d1["total"] == 0
+
+    # Sem parâmetro explícito permanece operacional.
+    page_default, totals_default, _ = filtrar_ordenar_agregar_listagem(
+        rows, ctx, de=d1, ate=d1, limit=50, offset=0, criterio_data=None
+    )
+    assert totals_default["total"] == 1
+    assert [r.id_saida for r in page_default] == [50]
 
 
 def test_matriz_removido_sem_inicio_exclui():
@@ -199,6 +269,8 @@ def test_matriz_ausencia_historico_usa_timestamp_saida():
 
 def test_entrega_meia_noite_entra_no_dia_da_acao():
     """Leitura no dia anterior e entrega à 00:01 entram só no dia da entrega."""
+    from saida_operacional_pure import timestamp_dia_consulta_listagem
+
     ts_leitura = datetime(2026, 11, 12, 18, 30, 0)
     ts_entrega = datetime(2026, 11, 13, 0, 1, 0)
     rows = [_row(21, ts_leitura, status="ENTREGUE")]
@@ -215,6 +287,13 @@ def test_entrega_meia_noite_entra_no_dia_da_acao():
     )
     assert no_dia["total"] == 1
     assert dia_leitura["total"] == 0
+
+    # Paridade com busca por código: mesma regra de dia (última ação primeiro).
+    dia_consulta = timestamp_dia_consulta_listagem(ctx[21], ts_leitura)
+    assert dia_consulta is not None
+    assert dia_consulta.date() == date(2026, 11, 13)
+    assert ctx[21].operacional_ts == ts_leitura
+    assert ctx[21].ultimo_evento_ts == ts_entrega
 
 
 def test_sql_listagem_inclui_acao_no_dia_consultado():

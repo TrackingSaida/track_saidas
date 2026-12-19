@@ -482,6 +482,24 @@ def timestamp_operacional_saida(
     return saida_ts
 
 
+def timestamp_dia_consulta_listagem(
+    ctx: Optional[SaidaOperacionalContext],
+    saida_ts: Optional[datetime],
+) -> Optional[datetime]:
+    """Dia da consulta de Registros/Pedidos: última ação, depois atribuição, depois cadastro.
+
+    Diferente de ``timestamp_operacional_saida`` (fechamento/mobile), que prioriza
+    a atribuição operacional sobre a última ação de UI (ex.: entrega).
+    """
+    if ctx and ctx.removido_sem_inicio_ativo:
+        return None
+    if ctx and ctx.ultimo_evento_ts:
+        return ctx.ultimo_evento_ts
+    if ctx and ctx.operacional_ts:
+        return ctx.operacional_ts
+    return saida_ts
+
+
 def janela_timestamp_periodo(inicio: date, fim: date) -> Tuple[datetime, datetime]:
     """Intervalo [inicio 00:00, fim+1 00:00) para filtrar timestamp sem func.date()."""
     ts_ini = datetime.combine(inicio, time.min)
