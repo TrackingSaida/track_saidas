@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from db import get_db
 from auth import _coerce_role_int, bump_motoboys_claims_version_for_sub_base, get_current_user
+from aniversario_greeting import hoje_sao_paulo
 from fechamento_base_ciclo_pure import aplicar_chave_pix
 from models import Owner, User, OwnerCobrancaItem, BaseSellerDados
 from etiqueta_identidade_service import resolver_logo_owner, resolver_nome_exibicao
@@ -62,6 +63,7 @@ class OwnerUpdate(BaseModel):
     conferencia_saida_habilitada: Optional[bool] = None
     confirmacao_saida_sessoes_habilitada: Optional[bool] = None
     bloquear_saida_sem_coleta: Optional[bool] = None
+    criado_em: Optional[date] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -88,6 +90,7 @@ class OwnerOut(BaseModel):
     bloquear_saida_sem_coleta: bool = False
     cidade: Optional[str] = None
     estado: Optional[str] = None
+    criado_em: Optional[date] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -147,6 +150,7 @@ def _owner_to_out(owner: Owner) -> OwnerOut:
             getattr(owner, "confirmacao_saida_sessoes_habilitada", False)
         ),
         bloquear_saida_sem_coleta=bool(getattr(owner, "bloquear_saida_sem_coleta", False)),
+        criado_em=getattr(owner, "criado_em", None),
     )
 
 
@@ -389,6 +393,7 @@ def create_owner(
         teste=bool(body.teste) if body.teste is not None else False,
         modo_operacao=modo_operacao,
         tipo_owner=tipo_owner,
+        criado_em=hoje_sao_paulo(),
     )
     db.add(obj)
     db.commit()
@@ -518,6 +523,11 @@ def update_owner(
 
     if body.bloquear_saida_sem_coleta is not None:
         owner.bloquear_saida_sem_coleta = bool(body.bloquear_saida_sem_coleta)
+
+    if "criado_em" in body.model_fields_set:
+        if body.criado_em is not None and body.criado_em > hoje_sao_paulo():
+            raise HTTPException(422, "A data de criação não pode ser futura.")
+        owner.criado_em = body.criado_em
 
     db.commit()
     db.refresh(owner)
