@@ -120,11 +120,37 @@ def test_resumo_desconta_cancelados_por_servico():
     assert resumo["feitos"] == 10
     assert resumo["cancelados"] == 2
     assert resumo["pacotes_grandes"] == 1
+    assert resumo["valor_g"] == Decimal("0.00")
     assert resumo["valor_bruto"] == Decimal("40.00")
     assert resumo["valor_cancelados"] == Decimal("8.00")
     assert resumo["ajustes"] == Decimal("-1.50")
     assert resumo["por_servico"]["shopee"]["cancelados"] == 2
     assert resumo["por_servico"]["shopee"]["valor_cancelados"] == Decimal("8.00")
+
+
+def test_resumo_soma_adicional_de_pacote_g():
+    itens = [
+        {
+            "shopee": 2,
+            "flex": 0,
+            "avulso": 0,
+            "cancel_shopee": 0,
+            "cancel_flex": 0,
+            "cancel_avulso": 0,
+            "g_total": 1,
+            "valor_shopee": Decimal("10.00"),
+            "valor_flex": Decimal("0.00"),
+            "valor_avulso": Decimal("0.00"),
+            "valor_g": Decimal("5.00"),
+            "valor_feitos": Decimal("15.00"),
+            "valor_cancelados": Decimal("0.00"),
+        }
+    ]
+    resumo = agregar_resumo_fechamento(itens)
+    assert resumo["pacotes_grandes"] == 1
+    assert resumo["valor_g"] == Decimal("5.00")
+    assert resumo["valor_bruto"] == Decimal("15.00")
+    assert resumo["por_servico"]["shopee"]["valor_feitos"] == Decimal("10.00")
 
 
 def test_resumo_vazio():
@@ -187,3 +213,5 @@ def test_encerrado_pelo_sistema_entra_no_fechamento_e_nao_e_cancelado():
         assert status in lista
         assert saida_cancelada(status) is False
         assert saida_cancelada(status.upper()) is False
+    assert "ausente" not in lista
+    assert "ausentes" not in lista

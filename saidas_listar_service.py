@@ -25,6 +25,7 @@ from saida_operacional_pure import (
     rotulo_acao_evento,
     rotulo_acao_ocorrencia_com_motivo,
     timestamp_dia_consulta_listagem,
+    timestamp_operacional_saida,
 )
 
 # SQLAlchemy / models são importados sob demanda nas rotinas de banco
@@ -36,7 +37,10 @@ MAX_IDS_MOTOBOY = 5000
 
 CRITERIO_DATA_OPERACIONAL = "operacional"
 CRITERIO_DATA_ENTRADA = "entrada"
-CRITERIOS_DATA_VALIDOS = frozenset({CRITERIO_DATA_OPERACIONAL, CRITERIO_DATA_ENTRADA})
+CRITERIO_DATA_LEITURA = "leitura"
+CRITERIOS_DATA_VALIDOS = frozenset(
+    {CRITERIO_DATA_OPERACIONAL, CRITERIO_DATA_ENTRADA, CRITERIO_DATA_LEITURA}
+)
 
 
 def normalizar_criterio_data(value: Optional[str]) -> str:
@@ -46,9 +50,24 @@ def normalizar_criterio_data(value: Optional[str]) -> str:
         return CRITERIO_DATA_OPERACIONAL
     if raw not in CRITERIOS_DATA_VALIDOS:
         raise ValueError(
-            f"criterio_data inválido: {value!r}. Use 'operacional' ou 'entrada'."
+            f"criterio_data inválido: {value!r}. Use 'operacional', 'entrada' ou 'leitura'."
         )
     return raw
+
+
+def timestamp_dentro_do_periodo(
+    ts: Optional[datetime],
+    de: Optional[date],
+    ate: Optional[date],
+) -> bool:
+    """True quando o timestamp da saída está na janela [de 00:00, ate+1 00:00)."""
+    if ts is None:
+        return False
+    if de is not None and ts < datetime.combine(de, datetime.min.time()):
+        return False
+    if ate is not None and ts >= datetime.combine(ate + timedelta(days=1), datetime.min.time()):
+        return False
+    return True
 
 
 @dataclass
@@ -338,6 +357,14 @@ def filtrar_ordenar_agregar_listagem(
                 dia = row.timestamp.date()
             if dia is None:
                 continue
+        elif criterio == CRITERIO_DATA_LEITURA:
+            # Mesmo recorte do fechamento: timestamp no período e dia da leitura.
+            if not timestamp_dentro_do_periodo(row.timestamp, de, ate):
+                continue
+            ts = timestamp_operacional_saida(ctx, row.timestamp)
+            if ts is None:
+                continue
+            dia = ts.date()
         else:
             # Dia da consulta: última ação (entrega à 00:00), não a leitura.
             ts = timestamp_dia_consulta_listagem(ctx, row.timestamp)
@@ -1033,7 +1060,7 @@ def listar_saidas_paginado(
     """Lista saídas com filtro operacional, totais e página resolvidos no SQL.
 
     Hidrata histórico/nomes apenas dos IDs da página (não do período inteiro).
-    criterio_data: 'operacional' (padrão) ou 'entrada' (saidas.data).
+    criterio_data: 'operacional' (padrão), 'entrada' (saidas.data) ou 'leitura' (dia do fechamento).
     """
     from sqlalchemy import bindparam, text
 
@@ -1115,6 +1142,7 @@ def listar_saidas_paginado(
     }
 
     usa_entrada = criterio == CRITERIO_DATA_ENTRADA
+    usa_leitura = criterio == CRITERIO_DATA_LEITURA
     if usa_entrada:
         if de is not None and ate is not None:
             where_extra.append("s.data >= :de AND s.data <= :ate")
@@ -1122,6 +1150,16 @@ def listar_saidas_paginado(
             where_extra.append("s.data >= :de")
         elif ate is not None:
             where_extra.append("s.data <= :ate")
+    elif usa_leitura:
+        # Mesmo recorte inicial do fechamento: só o timestamp da saída no período.
+        if de is not None and ate is not None:
+            where_extra.append(
+                "s.timestamp >= :dt_inicio AND s.timestamp < :dt_fim_exclusivo"
+            )
+        elif de is not None:
+            where_extra.append("s.timestamp >= :dt_inicio")
+        elif ate is not None:
+            where_extra.append("s.timestamp < :dt_fim_exclusivo")
     elif de is not None and ate is not None:
         where_extra.append(
             f"""(
@@ -1284,6 +1322,9 @@ def listar_saidas_paginado(
     if usa_entrada:
         # Dia de negócio da entrada/coleta (saidas.data), alinhado ao resumo de coletas.
         dia_filtro = "ops.data"
+    elif usa_leitura:
+        # Dia da leitura ou reatribuição, o mesmo do fechamento.
+        dia_filtro = "ops.operacional_ts::date"
     else:
         # Dia da última ação (entrega à 00:00), não o dia da leitura.
         dia_filtro = "COALESCE(ops.ult_ts, ops.operacional_ts, ops.timestamp)::date"
@@ -1438,7 +1479,7 @@ def listar_saidas_paginado(
         bindparam("eventos_inv", expanding=True),
         bindparam("eventos_filtro", expanding=True),
     ]
-    if (not usa_entrada) and (de is not None or ate is not None):
+    if (not usa_entrada) and (not usa_leitura) and (de is not None or ate is not None):
         bind_args.append(bindparam("eventos_ui", expanding=True))
     else:
         params.pop("eventos_ui", None)

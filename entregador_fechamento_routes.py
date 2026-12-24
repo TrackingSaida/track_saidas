@@ -68,6 +68,7 @@ from fechamento_valor_pure import (
     ajustes_mudaram,
     contar_g,
     saida_cancelada,
+    saida_ocorrencia,
     snapshot_canal,
     valor_acerto_apps,
     valor_final_fechamento,
@@ -100,7 +101,7 @@ def _contar_g_periodo(db: Session, executor_cond, sub_base: str, periodo_inicio:
     padrao = padrao_id_ou_none(db, sub_base)
     por_categoria: dict = {}
     for s in rows:
-        if saida_cancelada(getattr(s, "status", None)):
+        if saida_cancelada(getattr(s, "status", None)) or saida_ocorrencia(getattr(s, "status", None)):
             continue
         nome = nomes.get(categoria_da_saida(s, padrao)) or "G"
         por_categoria[nome] = por_categoria.get(nome, 0) + 1
