@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from saidas_listar_service import (
     CRITERIO_DATA_ENTRADA,
+    CRITERIO_DATA_LEITURA,
     CRITERIO_DATA_OPERACIONAL,
     MAX_LISTAR_LIMIT,
     SaidaListRow,
@@ -72,6 +73,7 @@ def test_normalizar_criterio_data_padrao_e_valores():
     assert normalizar_criterio_data("") == CRITERIO_DATA_OPERACIONAL
     assert normalizar_criterio_data("OPERACIONAL") == CRITERIO_DATA_OPERACIONAL
     assert normalizar_criterio_data("entrada") == CRITERIO_DATA_ENTRADA
+    assert normalizar_criterio_data("LEITURA") == CRITERIO_DATA_LEITURA
     try:
         normalizar_criterio_data("outro")
         assert False, "deveria rejeitar criterio inválido"
@@ -153,6 +155,107 @@ def test_criterio_data_entrada_versus_operacional():
     )
     assert totals_default["total"] == 1
     assert [r.id_saida for r in page_default] == [50]
+
+
+def test_criterio_data_leitura_segue_fechamento():
+    """Leitura usa o dia da atribuição e exige o timestamp da saída no período."""
+    d_entrada = date(2026, 12, 1)
+    d_leitura = date(2026, 12, 2)
+    ts_saida = datetime(2026, 12, 1, 19, 0, 0)
+    ts_scan = datetime(2026, 12, 2, 9, 0, 0)
+    ts_entrega = datetime(2026, 12, 3, 0, 1, 0)
+    rows = [_row(60, ts_saida, data=d_entrada)]
+    historicos = [
+        _hist(1, 60, "scan", ts_scan, user_id=3),
+        _hist(2, 60, "entregue", ts_entrega, user_id=3),
+    ]
+    ctx = build_operacional_ctx_from_historico_rows([60], historicos, {3: "motoboy"})
+
+    _, no_dia_leitura, _ = filtrar_ordenar_agregar_listagem(
+        rows, ctx, de=d_leitura, ate=d_leitura, limit=50, offset=0, criterio_data=CRITERIO_DATA_LEITURA
+    )
+    assert no_dia_leitura["total"] == 0
+
+    _, quinzena, _ = filtrar_ordenar_agregar_listagem(
+        rows,
+        ctx,
+        de=date(2026, 12, 1),
+        ate=date(2026, 12, 15),
+        limit=50,
+        offset=0,
+        criterio_data=CRITERIO_DATA_LEITURA,
+    )
+    assert quinzena["total"] == 1
+
+    _, no_dia_entrega, _ = filtrar_ordenar_agregar_listagem(
+        rows,
+        ctx,
+        de=date(2026, 12, 3),
+        ate=date(2026, 12, 3),
+        limit=50,
+        offset=0,
+        criterio_data=CRITERIO_DATA_LEITURA,
+    )
+    assert no_dia_entrega["total"] == 0
+
+    _, operacional_entrega, _ = filtrar_ordenar_agregar_listagem(
+        rows, ctx, de=date(2026, 12, 3), ate=date(2026, 12, 3), limit=50, offset=0
+    )
+    assert operacional_entrega["total"] == 1
+
+    ts_antigo = datetime(2026, 11, 30, 18, 0, 0)
+    rows_antigo = [_row(61, ts_antigo, data=date(2026, 11, 30))]
+    ctx_antigo = build_operacional_ctx_from_historico_rows(
+        [61],
+        [_hist(3, 61, "scan", datetime(2026, 12, 1, 9, 0, 0), user_id=3)],
+        {3: "motoboy"},
+    )
+    _, leitura_dia, _ = filtrar_ordenar_agregar_listagem(
+        rows_antigo,
+        ctx_antigo,
+        de=d_entrada,
+        ate=d_entrada,
+        limit=50,
+        offset=0,
+        criterio_data=CRITERIO_DATA_LEITURA,
+    )
+    assert leitura_dia["total"] == 0
+
+    rows_mesmo_dia = [_row(62, datetime(2026, 12, 1, 8, 0, 0), data=d_entrada)]
+    ctx_mesmo = build_operacional_ctx_from_historico_rows(
+        [62],
+        [_hist(4, 62, "scan", datetime(2026, 12, 1, 8, 5, 0), user_id=3)],
+        {3: "motoboy"},
+    )
+    _, mesmo_dia, _ = filtrar_ordenar_agregar_listagem(
+        rows_mesmo_dia,
+        ctx_mesmo,
+        de=d_entrada,
+        ate=d_entrada,
+        limit=50,
+        offset=0,
+        criterio_data=CRITERIO_DATA_LEITURA,
+    )
+    assert mesmo_dia["total"] == 1
+
+    ctx_removido = build_operacional_ctx_from_historico_rows(
+        [62],
+        [
+            _hist(5, 62, "scan", datetime(2026, 12, 1, 8, 5, 0), user_id=3),
+            _hist(6, 62, "removido_sem_inicio", datetime(2026, 12, 1, 8, 20, 0), user_id=3),
+        ],
+        {3: "motoboy"},
+    )
+    _, removido, _ = filtrar_ordenar_agregar_listagem(
+        rows_mesmo_dia,
+        ctx_removido,
+        de=d_entrada,
+        ate=d_entrada,
+        limit=50,
+        offset=0,
+        criterio_data=CRITERIO_DATA_LEITURA,
+    )
+    assert removido["total"] == 0
 
 
 def test_matriz_removido_sem_inicio_exclui():
@@ -301,6 +404,8 @@ def test_sql_listagem_inclui_acao_no_dia_consultado():
 
     src = Path(__file__).resolve().parents[1].joinpath("saidas_listar_service.py").read_text(encoding="utf-8")
     assert "COALESCE(ops.ult_ts, ops.operacional_ts, ops.timestamp)" in src
+    assert "ops.operacional_ts::date" in src
+    assert "s.timestamp >= :dt_inicio AND s.timestamp < :dt_fim_exclusivo" in src
     assert "h_ui.evento IN :eventos_ui" in src
     assert "s.data_hora_entrega" in src
 

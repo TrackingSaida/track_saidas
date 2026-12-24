@@ -113,6 +113,13 @@ def _extrato(db, monkeypatch, inicio, fim):
 
 def test_extrato_nao_inclui_pacote_com_timestamp_anterior(monkeypatch):
     db = _postgres()
+    try:
+        _assert_extrato_timestamp(db, monkeypatch)
+    finally:
+        db.close()
+
+
+def _assert_extrato_timestamp(db, monkeypatch):
     _cenario(db)
 
     dia = _extrato(db, monkeypatch, "2026-12-01", "2026-12-01")
@@ -127,3 +134,37 @@ def test_extrato_nao_inclui_pacote_com_timestamp_anterior(monkeypatch):
     assert "MESMO-DIA" in codigos_quinzena
     assert "LENDO-DEPOIS" in codigos_quinzena
     assert "REMOVIDO" not in codigos_quinzena
+
+
+def test_extrato_padrao_inclui_status_de_pagamento_e_exclui_cancelado(monkeypatch):
+    db = _postgres()
+    try:
+        _assert_extrato_status_pagamento(db, monkeypatch)
+    finally:
+        db.close()
+
+
+def _assert_extrato_status_pagamento(db, monkeypatch):
+    _saida(db, id_saida=10, codigo="AUSENTE", timestamp=datetime(2026, 12, 1, 8, 0, 0), status="ausente")
+    _hist(db, id_saida=10, evento="scan", timestamp=datetime(2026, 12, 1, 8, 5, 0))
+    _saida(db, id_saida=11, codigo="EM-ROTA", timestamp=datetime(2026, 12, 1, 8, 10, 0), status="em_rota")
+    _hist(db, id_saida=11, evento="scan", timestamp=datetime(2026, 12, 1, 8, 15, 0))
+    _saida(db, id_saida=12, codigo="CANCELADO", timestamp=datetime(2026, 12, 1, 8, 20, 0), status="cancelado")
+    _hist(db, id_saida=12, evento="scan", timestamp=datetime(2026, 12, 1, 8, 25, 0))
+    _saida(
+        db,
+        id_saida=13,
+        codigo="ENCERRADO",
+        timestamp=datetime(2026, 12, 1, 8, 30, 0),
+        status="encerrado_sistema",
+    )
+    _hist(db, id_saida=13, evento="scan", timestamp=datetime(2026, 12, 1, 8, 35, 0))
+    db.commit()
+
+    dia = _extrato(db, monkeypatch, "2026-12-01", "2026-12-01")
+    codigos = {item.codigo for bloco in dia.dias for item in bloco.itens}
+    assert codigos == {"AUSENTE", "EM-ROTA", "ENCERRADO"}
+    assert dia.total_pacotes_filtrados == 3
+    assert dia.total_cancelados == 1
+    # Encerrado entra na contagem e mantém o valor zero já usado no extrato.
+    assert dia.valor_a_receber == Decimal("8.00")
