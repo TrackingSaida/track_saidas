@@ -15,7 +15,7 @@ from sqlalchemy.dialects import sqlite
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.schema import CreateTable
 
-from models import Owner, Saida, SaidaHistorico, SaidaTransferenciaPendente
+from models import Owner, Saida, SaidaHistorico, SaidaTransferenciaPendente, User
 from politicas_routes import OperacaoPoliticasPatch, PoliticasPatch, _owner_to_out, get_politicas, patch_politicas
 from saida_transferencia_service import STATUS_PENDENTE, pendencia_ativa_da_saida
 
@@ -24,6 +24,7 @@ def _sqlite():
     engine = create_engine("sqlite://")
     dialect = sqlite.dialect()
     tabelas = [
+        User.__table__,
         Owner.__table__,
         Saida.__table__,
         SaidaHistorico.__table__,

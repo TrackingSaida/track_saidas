@@ -1205,6 +1205,101 @@ def obsolecer_pendencias_da_saida(
     return len(rows)
 
 
+def _avisar_pendencia_encerrada_pela_politica(
+    db: Session,
+    row: SaidaTransferenciaPendente,
+    *,
+    user_id: Optional[int],
+) -> None:
+    """Avisa origem e destino: a pendência caiu e o pedido continua com o origem."""
+    sub_base = (row.sub_base or "").strip()
+    saida = db.get(Saida, int(row.id_saida))
+    label = codigo_label_saida(db, saida) if saida is not None else str(row.id_saida)
+    autor = "Operação"
+    if user_id is not None:
+        try:
+            autor = _nome_usuario(db, user_id) or autor
+        except Exception:
+            logger.exception("nome_autor_politica_transferencia_failed user_id=%s", user_id)
+    origem_id = int(row.motoboy_origem_id)
+    destino_id = (
+        int(row.motoboy_destino_id)
+        if row.motoboy_destino_id is not None
+        else (
+            int(row.solicitante_motoboy_id)
+            if row.solicitante_motoboy_id is not None
+            else None
+        )
+    )
+    texto_origem = (
+        f"{label} — a base desligou o aceite de transferência. O pedido continua com você."
+    )
+    texto_destino = (
+        f"{label} — a transferência foi cancelada. O pedido continua com o entregador atual."
+    )
+    try:
+        from motoboy_inbox_service import (
+            KIND_TRANSFERENCIA_CANCELADA,
+            REF_TRANSFERENCIA,
+            registrar_item,
+        )
+
+        registrar_item(
+            db,
+            motoboy_id=origem_id,
+            sub_base=sub_base,
+            kind=KIND_TRANSFERENCIA_CANCELADA,
+            titulo="Transferência cancelada",
+            mensagem=texto_origem,
+            ref_tipo=REF_TRANSFERENCIA,
+            ref_id=int(row.id),
+            codigo=label,
+            id_saida=int(row.id_saida),
+            peer_nome=autor,
+        )
+        if destino_id is not None and destino_id != origem_id:
+            registrar_item(
+                db,
+                motoboy_id=destino_id,
+                sub_base=sub_base,
+                kind=KIND_TRANSFERENCIA_CANCELADA,
+                titulo="Transferência cancelada",
+                mensagem=texto_destino,
+                ref_tipo=REF_TRANSFERENCIA,
+                ref_id=int(row.id),
+                codigo=label,
+                id_saida=int(row.id_saida),
+                peer_nome=autor,
+            )
+    except Exception:
+        logger.exception("inbox_transferencia_politica_failed id=%s", row.id)
+    _push_resolucao(
+        db,
+        motoboy_id=origem_id,
+        sub_base=sub_base,
+        transferencia_id=int(row.id),
+        tipo="transferencia_resolvida",
+        title="Transferência cancelada",
+        body=texto_origem,
+        resolvida_por_nome=autor,
+        codigo_label=label,
+        id_saida=int(row.id_saida),
+    )
+    if destino_id is not None and destino_id != origem_id:
+        _push_resolucao(
+            db,
+            motoboy_id=destino_id,
+            sub_base=sub_base,
+            transferencia_id=int(row.id),
+            tipo="transferencia_recusada",
+            title="Transferência cancelada",
+            body=texto_destino,
+            resolvida_por_nome=autor,
+            codigo_label=label,
+            id_saida=int(row.id_saida),
+        )
+
+
 def obsolecer_pendencias_da_sub_base(
     db: Session,
     *,
@@ -1215,17 +1310,25 @@ def obsolecer_pendencias_da_sub_base(
     sub = (sub_base or "").strip()
     if not sub:
         return 0
-    ids = list(
+    pendentes = list(
         db.scalars(
-            select(SaidaTransferenciaPendente.id_saida)
-            .where(
+            select(SaidaTransferenciaPendente).where(
                 SaidaTransferenciaPendente.sub_base == sub,
                 SaidaTransferenciaPendente.status == STATUS_PENDENTE,
             )
-            .distinct()
         ).all()
     )
+    ids = []
+    vistos = set()
+    for row in pendentes:
+        id_saida = int(row.id_saida)
+        if id_saida in vistos:
+            continue
+        vistos.add(id_saida)
+        ids.append(id_saida)
     total = 0
     for id_saida in ids:
         total += obsolecer_pendencias_da_saida(db, id_saida=int(id_saida), user_id=user_id)
+    for row in pendentes:
+        _avisar_pendencia_encerrada_pela_politica(db, row, user_id=user_id)
     return total

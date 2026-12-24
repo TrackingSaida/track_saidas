@@ -1031,3 +1031,11 @@ def test_obsolecer_sub_base_nao_mexe_outra_base(mock_res, mock_orig):
     assert ainda is not None
     assert ainda.status == STATUS_PENDENTE
     assert ainda.sub_base == "base-b"
+
+    avisados = {
+        (call.kwargs.get("motoboy_id"), call.kwargs.get("tipo"), call.kwargs.get("transferencia_id"))
+        for call in mock_res.call_args_list
+    }
+    assert (10, "transferencia_resolvida", int(pend_a.id)) in avisados
+    assert (11, "transferencia_recusada", int(pend_a.id)) in avisados
+    assert all(item[2] != int(pend_b.id) for item in avisados)
