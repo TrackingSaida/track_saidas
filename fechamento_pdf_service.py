@@ -272,6 +272,8 @@ def _collect_itens_diarios(db: Session, fech: EntregadorFechamento) -> List[Dict
             }
         bucket = agrupado[dia]
         status_norm = (saida.status or "").strip().lower()
+        if status_norm in {"ausente", "ausentes"}:
+            continue
         is_cancelado = "cancel" in status_norm
         tipo = _normalizar_servico(saida.servico)
         if is_cancelado:

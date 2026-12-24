@@ -21,6 +21,11 @@ def saida_cancelada(status: Optional[str]) -> bool:
     return "cancel" in (status or "").strip().lower()
 
 
+def saida_ocorrencia(status: Optional[str]) -> bool:
+    """Ocorrência (status ausente) fica fora do fechamento: não paga e não soma G."""
+    return (status or "").strip().lower() in {"ausente", "ausentes"}
+
+
 def contagem_canais_agregada(agregados: Iterable[Any]) -> Dict[int, Dict[str, int]]:
     """Quantidade paga de Flex e Shopee por motoboy. Cancelado e avulso ficam de fora."""
     out: Dict[int, Dict[str, int]] = {}
@@ -91,8 +96,8 @@ def adicional_g(preco: Decimal, regra: Optional[Mapping[str, Any]]) -> Decimal:
 def valor_saida(precos: Mapping[str, Any], servico: Optional[str], status: Optional[str],
                 is_grande: bool, pacote_g_adicional: bool,
                 regra_g: Optional[Mapping[str, Any]] = None) -> Decimal:
-    """Cancelado vale zero. Pacote G soma o adicional da categoria quando o adicional está ligado."""
-    if saida_cancelada(status):
+    """Cancelado e ocorrência valem zero. Pacote G soma o adicional da categoria quando o adicional está ligado."""
+    if saida_cancelada(status) or saida_ocorrencia(status):
         return _ZERO
     preco = preco_servico(precos, normalizar_servico(servico))
     if pacote_g_adicional and is_grande:
@@ -120,7 +125,8 @@ def contar_g(saidas: Iterable[Any]) -> Dict[str, int]:
     """Conta pacotes G não cancelados por serviço."""
     out = {"shopee": 0, "ml": 0, "avulso": 0}
     for s in saidas:
-        if not bool(getattr(s, "is_grande", False)) or saida_cancelada(getattr(s, "status", None)):
+        status = getattr(s, "status", None)
+        if not bool(getattr(s, "is_grande", False)) or saida_cancelada(status) or saida_ocorrencia(status):
             continue
         tipo = normalizar_servico(getattr(s, "servico", None))
         out["ml" if tipo == "flex" else tipo] += 1
