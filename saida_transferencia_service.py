@@ -1,7 +1,8 @@
 """PRD-013 — transferência pendente de aceite.
 
 Gate: staff (0/1/2) nunca cria pendência (atribuição imediata, inclusive com rota ativa).
-Motoboy↔motoboy: pendência em rota ativa ou SAIU/EM_ROTA.
+Motoboy↔motoboy: pendência em rota ativa ou SAIU/EM_ROTA somente quando a base liga
+`transferencia_aceite_origem_habilitada`. Com a opção desligada (padrão), a troca é imediata.
 """
 from __future__ import annotations
 
@@ -15,7 +16,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from active_route_sync import encerrar_item_da_operacao_anterior, pacote_em_rota_ativa
-from models import Motoboy, Saida, SaidaDetail, SaidaHistorico, SaidaTransferenciaPendente, User
+from models import (
+    Motoboy,
+    Owner,
+    Saida,
+    SaidaDetail,
+    SaidaHistorico,
+    SaidaTransferenciaPendente,
+    User,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +63,15 @@ def eh_staff_role(role: Any) -> bool:
         return int(role) in ROLES_STAFF
     except (TypeError, ValueError):
         return False
+
+
+def aceite_transferencia_origem_habilitado(db: Session, sub_base: str) -> bool:
+    """Política da base. Sem owner ou com a flag desligada, a transferência é imediata."""
+    sub = (sub_base or "").strip()
+    if not sub:
+        return False
+    owner = db.scalar(select(Owner).where(Owner.sub_base == sub))
+    return bool(owner and getattr(owner, "transferencia_aceite_origem_habilitada", False))
 
 
 def status_exige_aceite_motoboy(status: Optional[str]) -> bool:
@@ -646,7 +664,7 @@ def tentar_gate_reatribuicao(
     solicitante_motoboy_id: Optional[int] = None,
     solicitante_role: Any = None,
 ) -> bool:
-    """Gate: staff nunca pendência; motoboy rota ativa ou SAIU/EM_ROTA (flag on/off igual)."""
+    """Gate: staff nunca pendência. Motoboy só aguarda aceite se a política da base estiver ligada."""
     origem_id = getattr(saida, "motoboy_id", None)
     if origem_id is None:
         return False
@@ -661,6 +679,9 @@ def tentar_gate_reatribuicao(
     )
     # Staff (root/admin/operador): atribuição/assume sempre imediata, inclusive com rota ativa.
     if is_staff:
+        return False
+
+    if not aceite_transferencia_origem_habilitado(db, sub_base):
         return False
 
     rota = pacote_em_rota_ativa(
@@ -1182,3 +1203,29 @@ def obsolecer_pendencias_da_saida(
             )
         )
     return len(rows)
+
+
+def obsolecer_pendencias_da_sub_base(
+    db: Session,
+    *,
+    sub_base: str,
+    user_id: Optional[int] = None,
+) -> int:
+    """Invalida pendências abertas da base. Usado ao desligar o aceite em Políticas gerais."""
+    sub = (sub_base or "").strip()
+    if not sub:
+        return 0
+    ids = list(
+        db.scalars(
+            select(SaidaTransferenciaPendente.id_saida)
+            .where(
+                SaidaTransferenciaPendente.sub_base == sub,
+                SaidaTransferenciaPendente.status == STATUS_PENDENTE,
+            )
+            .distinct()
+        ).all()
+    )
+    total = 0
+    for id_saida in ids:
+        total += obsolecer_pendencias_da_saida(db, id_saida=int(id_saida), user_id=user_id)
+    return total
