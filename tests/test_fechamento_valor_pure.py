@@ -1,7 +1,7 @@
 from decimal import Decimal
 from types import SimpleNamespace
 
-from fechamento_valor_pure import ajustes_mudaram, contar_g, valor_g_adicional, valor_saida
+from fechamento_valor_pure import ajustes_mudaram, contar_g, saida_ocorrencia, valor_g_adicional, valor_saida
 
 PRECOS = {
     "shopee_valor": Decimal("5.00"),
@@ -26,6 +26,19 @@ def test_valor_saida_g_sem_adicional_vale_preco_normal():
 def test_valor_saida_cancelado_vale_zero_mesmo_g():
     assert valor_saida(PRECOS, "Shopee", "cancelado", True, True) == Decimal("0.00")
     assert valor_saida(PRECOS, "Shopee", "Cancelados", False, False) == Decimal("0.00")
+
+
+def test_ocorrencia_nao_paga_e_nao_conta_como_g():
+    assert saida_ocorrencia("ausente") is True
+    assert saida_ocorrencia("AUSENTE") is True
+    assert saida_ocorrencia("entregue") is False
+    assert valor_saida(PRECOS, "Shopee", "ausente", True, True) == Decimal("0.00")
+    assert contar_g([_saida("Shopee", "ausente", grande=True), _saida("Shopee", grande=True)]) == {
+        "shopee": 1,
+        "ml": 0,
+        "avulso": 0,
+        "total": 1,
+    }
 
 
 def test_contar_g_ignora_cancelados_e_nao_g():

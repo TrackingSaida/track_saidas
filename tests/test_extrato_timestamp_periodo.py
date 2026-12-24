@@ -136,7 +136,7 @@ def _assert_extrato_timestamp(db, monkeypatch):
     assert "REMOVIDO" not in codigos_quinzena
 
 
-def test_extrato_padrao_inclui_status_de_pagamento_e_exclui_cancelado(monkeypatch):
+def test_extrato_padrao_exclui_ocorrencia_cancelado_e_encerrado(monkeypatch):
     db = _postgres()
     try:
         _assert_extrato_status_pagamento(db, monkeypatch)
@@ -163,8 +163,7 @@ def _assert_extrato_status_pagamento(db, monkeypatch):
 
     dia = _extrato(db, monkeypatch, "2026-12-01", "2026-12-01")
     codigos = {item.codigo for bloco in dia.dias for item in bloco.itens}
-    assert codigos == {"AUSENTE", "EM-ROTA", "ENCERRADO"}
-    assert dia.total_pacotes_filtrados == 3
+    assert codigos == {"EM-ROTA"}
+    assert dia.total_pacotes_filtrados == 1
     assert dia.total_cancelados == 1
-    # Encerrado entra na contagem e mantém o valor zero já usado no extrato.
-    assert dia.valor_a_receber == Decimal("8.00")
+    assert dia.valor_a_receber == Decimal("4.00")
