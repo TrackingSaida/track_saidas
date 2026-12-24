@@ -1377,16 +1377,8 @@ def extrato_financeiro_motoboy(
             continue
         rows.append(s)
 
-    # Status de pagamento do fechamento, sem cancelamento. Cancelado fica no filtro próprio.
-    grupo_entregue = {
-        "SAIU",
-        "SAIU_PRA_ENTREGA",
-        STATUS_SAIU_PARA_ENTREGA,
-        STATUS_EM_ROTA,
-        STATUS_ENTREGUE,
-        STATUS_AUSENTE,
-        STATUS_ENCERRADO_SISTEMA,
-    }
+    # Ocorrência fica fora do filtro padrão, como no fechamento. Cancelado tem filtro próprio.
+    grupo_entregue = {STATUS_SAIU_PARA_ENTREGA, STATUS_EM_ROTA, STATUS_ENTREGUE}
     precos = resolver_precos_motoboy(db, sub_base, motoboy_id=motoboy_id)
     precos_mobile = {
         "shopee": precos["shopee_valor"],

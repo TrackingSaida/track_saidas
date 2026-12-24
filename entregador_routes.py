@@ -18,6 +18,7 @@ from fechamento_resumo_utils import base_filtro_ativo, saida_pertence_base
 from fechamento_valor_pure import (
     adicional_g,
     contagem_canais_agregada,
+    saida_ocorrencia,
     valor_entregas_agregadas,
     valor_g_adicional,
     valor_saida,
@@ -1011,7 +1012,6 @@ STATUS_VALOR_BASE_VALIDOS = [
     "saiu_para_entrega",
     "em_rota",
     "entregue",
-    "ausente",
     "cancelado",
     "cancelados",
     "encerrado",
@@ -1069,7 +1069,11 @@ def _calcular_valor_base_periodo(
             precos, saida.servico, saida.status, bool(getattr(saida, "is_grande", False)), toggle_pacote_g,
             regras_g.get(categoria_da_saida(saida, padrao_g)),
         )
-        if contagem is not None and "cancel" not in (saida.status or "").strip().lower():
+        if (
+            contagem is not None
+            and "cancel" not in (saida.status or "").strip().lower()
+            and not saida_ocorrencia(saida.status)
+        ):
             tipo = _normalizar_servico(saida.servico)
             if tipo in contagem:
                 contagem[tipo] += 1
@@ -1211,8 +1215,8 @@ def _calcular_valores_base_motoboys_periodo(
             continue
         mid = int(mid)
         status_norm = (saida.status or "").strip().lower()
-        # Cancelado não paga e não gera multa (contribui R$ 0,00), inclusive Pacote G.
-        if "cancel" in status_norm:
+        # Cancelado e ocorrência não pagam e não geram adicional de G.
+        if "cancel" in status_norm or saida_ocorrencia(status_norm):
             continue
         precos = precos_motoboy_cache(db, sub_base_user, mid, precos_cache)
         tipo = _normalizar_servico(saida.servico)
@@ -1809,6 +1813,8 @@ def resumo_entregadores(
                     entregador_nome=ent_nome,
                 )
             status_norm = (saida.status or "").strip().lower()
+            if saida_ocorrencia(status_norm):
+                continue
             is_cancelado = "cancel" in status_norm
             tipo = _normalizar_servico(saida.servico)
             if is_cancelado:
