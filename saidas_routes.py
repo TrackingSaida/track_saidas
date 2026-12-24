@@ -32,11 +32,14 @@ from saida_operacional_utils import (
     rotulo_acao_evento,
     deve_excluir_saida_operacional,
     timestamp_dia_consulta_listagem,
+    timestamp_operacional_saida,
     SaidaOperacionalContext,
 )
 from saidas_listar_service import (
     CRITERIO_DATA_ENTRADA,
+    CRITERIO_DATA_LEITURA,
     CRITERIO_DATA_OPERACIONAL,
+    timestamp_dentro_do_periodo,
     invalidate_listar_cache,
     listar_saidas_paginado,
     normalizar_criterio_data,
@@ -2470,6 +2473,14 @@ def _saida_passa_filtro_periodo(
             dia = row.timestamp.date()
         if dia is None:
             return False
+    elif criterio_data == CRITERIO_DATA_LEITURA:
+        # Busca por código também exige o timestamp da saída no período selecionado.
+        if not timestamp_dentro_do_periodo(getattr(row, "timestamp", None), de, ate):
+            return False
+        ts = timestamp_operacional_saida(ctx, row.timestamp)
+        if ts is None:
+            return False
+        dia = ts.date()
     else:
         # Mesma regra do CTE / filtrar_ordenar_agregar_listagem (última ação primeiro).
         ts = timestamp_dia_consulta_listagem(ctx, row.timestamp)

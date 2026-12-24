@@ -37,6 +37,7 @@ def test_lote_soma_por_motoboy_sem_cancelados_e_com_g(monkeypatch):
         _saida(1, "shopee"),
         _saida(1, "mercado_livre", grande=True),
         _saida(1, "avulso", status="cancelado", grande=True),
+        _saida(1, "shopee", status="ausente", grande=True),
         _saida(2, "avulso"),
         _saida(2, "shopee", grande=True, categoria=10),
         _saida(3, "shopee"),
