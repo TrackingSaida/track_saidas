@@ -9,7 +9,7 @@ from __future__ import annotations
 import io
 import logging
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
@@ -28,7 +28,10 @@ from etiqueta_identidade_service import (
     resolver_slogan,
 )
 from models import EntregadorFechamento, EntregadorFechamentoColetaItem, Owner, Saida
-from saida_operacional_utils import filtrar_saidas_por_periodo_operacional
+from saida_operacional_utils import (
+    condicao_candidata_periodo_fechamento,
+    filtrar_saidas_por_periodo_operacional,
+)
 from upload_storage_utils import B2_BUCKET_NAME, b2_configured, get_s3_client_optional
 from fechamento_resumo_utils import agregar_resumo_fechamento
 
@@ -221,8 +224,7 @@ def _collect_itens_diarios(db: Session, fech: EntregadorFechamento) -> List[Dict
             Saida.entregador.isnot(None),
             Saida.motoboy_id.isnot(None),
         ),
-        Saida.timestamp >= datetime.combine(data_inicio, datetime.min.time()),
-        Saida.timestamp < datetime.combine(data_fim + timedelta(days=1), datetime.min.time()),
+        condicao_candidata_periodo_fechamento(data_inicio, data_fim),
     )
 
     if motoboy_id is not None:

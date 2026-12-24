@@ -11,7 +11,7 @@ GET /entregadores/fechamentos/calcular — preview valor base
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from decimal import Decimal
 from typing import List, Optional
 
@@ -38,7 +38,10 @@ from models import (
     Saida,
     User,
 )
-from saida_operacional_utils import filtrar_saidas_por_periodo_operacional
+from saida_operacional_utils import (
+    condicao_candidata_periodo_fechamento,
+    filtrar_saidas_por_periodo_operacional,
+)
 from fechamento_pdf_service import build_fechamento_code, get_fechamento_pdf_bytes
 from entregador_fechamento_status_pure import (
     STATUS_ELEGIVEIS_PAGAMENTO,
@@ -90,8 +93,7 @@ def _contar_g_periodo(db: Session, executor_cond, sub_base: str, periodo_inicio:
         Saida.codigo.isnot(None),
         Saida.is_grande.is_(True),
         func.lower(Saida.status).in_(STATUS_SAIDAS_VALIDOS),
-        Saida.timestamp >= datetime.combine(periodo_inicio, datetime.min.time()),
-        Saida.timestamp < datetime.combine(periodo_fim + timedelta(days=1), datetime.min.time()),
+        condicao_candidata_periodo_fechamento(periodo_inicio, periodo_fim),
     )
     rows_raw = db.scalars(stmt).all()
     rows, _ = filtrar_saidas_por_periodo_operacional(db, rows_raw, periodo_inicio, periodo_fim)

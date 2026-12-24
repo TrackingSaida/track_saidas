@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, TypeVar
 
-from sqlalchemy import and_, case, cast, func, or_, select, true, Date
+from sqlalchemy import and_, case, cast, exists, func, or_, select, true, Date
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import ColumnElement
 
@@ -68,6 +68,7 @@ __all__ = [
     "SaidaFechamentoAgregado",
     "marcos_de_ultimos_eventos",
     "janela_timestamp_periodo",
+    "condicao_candidata_periodo_fechamento",
 ]
 
 
@@ -397,6 +398,34 @@ class SaidaFechamentoAgregado:
     qtd: int
 
 
+def condicao_candidata_periodo_fechamento(
+    periodo_inicio: Optional[date],
+    periodo_fim: Optional[date],
+):
+    """Pré-seleção do fechamento: timestamp no período ou atribuição no período.
+
+    O filtro final continua sendo a data operacional. Sem isso, pacote criado
+    antes do período e atribuído dentro dele some do resumo, do valor base e do PDF.
+    """
+    if periodo_inicio is None and periodo_fim is None:
+        return None
+
+    ts_conds = []
+    hist_conds = [
+        SaidaHistorico.id_saida == Saida.id_saida,
+        SaidaHistorico.evento.in_(tuple(EVENTOS_ATRIBUICAO_VALIDOS)),
+    ]
+    if periodo_inicio is not None:
+        ts_ini, _ = janela_timestamp_periodo(periodo_inicio, periodo_inicio)
+        ts_conds.append(Saida.timestamp >= ts_ini)
+        hist_conds.append(SaidaHistorico.timestamp >= ts_ini)
+    if periodo_fim is not None:
+        _, ts_fim_excl = janela_timestamp_periodo(periodo_fim, periodo_fim)
+        ts_conds.append(Saida.timestamp < ts_fim_excl)
+        hist_conds.append(SaidaHistorico.timestamp < ts_fim_excl)
+    return or_(and_(*ts_conds), exists(select(1).where(*hist_conds)))
+
+
 def _conds_saidas_fechamento(
     *,
     sub_base: str,
@@ -430,15 +459,9 @@ def _conds_saidas_fechamento(
                 Saida.motoboy_id.isnot(None),
             )
         )
-    if periodo_inicio is not None and periodo_fim is not None:
-        ts_ini, ts_fim_excl = janela_timestamp_periodo(periodo_inicio, periodo_fim)
-        conds.extend([Saida.timestamp >= ts_ini, Saida.timestamp < ts_fim_excl])
-    elif periodo_inicio is not None:
-        ts_ini, _ = janela_timestamp_periodo(periodo_inicio, periodo_inicio)
-        conds.append(Saida.timestamp >= ts_ini)
-    elif periodo_fim is not None:
-        _, ts_fim_excl = janela_timestamp_periodo(periodo_fim, periodo_fim)
-        conds.append(Saida.timestamp < ts_fim_excl)
+    candidata = condicao_candidata_periodo_fechamento(periodo_inicio, periodo_fim)
+    if candidata is not None:
+        conds.append(candidata)
 
     chave_base = base_filtro_ativo(base_prefiltro)
     if chave_base:
@@ -509,7 +532,7 @@ def carregar_saidas_fechamento_leve(
 ) -> Tuple[List[SaidaFechamentoLeve], Dict[int, MarcosOperacionaisFechamento]]:
     """Candidatas do fechamento. O histórico entra só como LATERAL LIMIT 1 por pacote.
 
-    A janela de candidatos continua sendo `sub_base` + `timestamp`.
+    A janela de candidatos é `sub_base` + timestamp no período ou atribuição no período.
     `base_prefiltro` reduz candidatos no SQL; a filtragem final de acento fica no chamador.
     """
     conds = _conds_saidas_fechamento(
