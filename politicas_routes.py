@@ -39,6 +39,7 @@ class OperacaoPoliticas(BaseModel):
     entrada_habilitada: bool = False
     conferencia_saida_habilitada: bool = False
     confirmacao_saida_sessoes_habilitada: bool = False
+    transferencia_aceite_origem_habilitada: bool = False
     devolucao_sub_base_habilitada: bool = False
     pix_receber: Optional[str] = None
     pix_receber_tipo: Optional[str] = None
@@ -88,6 +89,7 @@ class OperacaoPoliticasPatch(BaseModel):
     entrada_habilitada: Optional[bool] = None
     conferencia_saida_habilitada: Optional[bool] = None
     confirmacao_saida_sessoes_habilitada: Optional[bool] = None
+    transferencia_aceite_origem_habilitada: Optional[bool] = None
     devolucao_sub_base_habilitada: Optional[bool] = None
     pix_receber: Optional[str] = Field(default=None, max_length=140)
     pix_receber_tipo: Optional[str] = Field(default=None, max_length=20)
@@ -179,6 +181,9 @@ def _owner_to_out(
             conferencia_saida_habilitada=bool(getattr(owner, "conferencia_saida_habilitada", False)),
             confirmacao_saida_sessoes_habilitada=bool(
                 getattr(owner, "confirmacao_saida_sessoes_habilitada", False)
+            ),
+            transferencia_aceite_origem_habilitada=bool(
+                getattr(owner, "transferencia_aceite_origem_habilitada", False)
             ),
             devolucao_sub_base_habilitada=bool(getattr(owner, "devolucao_sub_base_habilitada", False)),
             pix_receber=(getattr(owner, "pix_receber", None) or "").strip() or None,
@@ -285,6 +290,22 @@ def patch_politicas(
             if bool(getattr(owner, "confirmacao_saida_sessoes_habilitada", False)) != novo_fluxo:
                 operacao_changed = True
             owner.confirmacao_saida_sessoes_habilitada = novo_fluxo
+        if op.transferencia_aceite_origem_habilitada is not None:
+            novo_aceite = bool(op.transferencia_aceite_origem_habilitada)
+            anterior_aceite = bool(
+                getattr(owner, "transferencia_aceite_origem_habilitada", False)
+            )
+            if anterior_aceite != novo_aceite:
+                operacao_changed = True
+            owner.transferencia_aceite_origem_habilitada = novo_aceite
+            if anterior_aceite and not novo_aceite:
+                from saida_transferencia_service import obsolecer_pendencias_da_sub_base
+
+                obsolecer_pendencias_da_sub_base(
+                    db,
+                    sub_base=sub_base,
+                    user_id=getattr(current_user, "id", None),
+                )
         if op.devolucao_sub_base_habilitada is not None:
             owner.devolucao_sub_base_habilitada = bool(op.devolucao_sub_base_habilitada)
             operacao_changed = True
