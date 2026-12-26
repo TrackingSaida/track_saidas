@@ -103,6 +103,10 @@ class Owner(Base):
     # Fluxo PRD-012: leitura por sessão e confirmação real pelo motoboy.
     # A flag entra nos claims e incrementa claims_version quando muda.
     confirmacao_saida_sessoes_habilitada = Column(Boolean, nullable=False, server_default=text("false"))
+    # Transferência entre motoboys: exigir aceite do origem. Padrão desligado (imediata).
+    transferencia_aceite_origem_habilitada = Column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     # Com coleta ativa: true = impede saída sem coleta; false = avisa e permite registrar
     bloquear_saida_sem_coleta = Column(Boolean, nullable=False, server_default=text("false"))
     # Com coleta e entrada ativas: entrada só de pacote coletado; saída não pula a entrada.
