@@ -479,6 +479,18 @@ Tabela `mobile_telemetry_events` + índices por sub_base/event/device. Retençã
 psql "$DATABASE_URL" -f migrations/mobile_telemetry_events.sql
 ```
 
+## add_owner_transferencia_aceite_origem.sql
+
+**Obrigatória antes** do deploy do aceite configurável na transferência entre motoboys.
+Sem ela a API responde **500** em Políticas gerais e ao reatribuir pedido de outro motoboy,
+porque o modelo já lê `owner.transferencia_aceite_origem_habilitada`.
+Aditiva e idempotente. O padrão é desligado: a transferência entre motoboys fica imediata
+até a base ligar a opção em Políticas gerais.
+
+```bash
+psql "$DATABASE_URL" -f migrations/add_owner_transferencia_aceite_origem.sql
+```
+
 ## prd020_coleta_client_actions.sql
 
 **Obrigatória antes** do deploy da idempotência do lote de coleta (PRD-020). Sem ela o `POST /coletas/lote` com `X-Client-Action-Id` responde **500** ao persistir. Aditiva e idempotente.

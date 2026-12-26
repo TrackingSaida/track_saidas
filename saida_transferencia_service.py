@@ -1,7 +1,8 @@
 """PRD-013 — transferência pendente de aceite.
 
 Gate: staff (0/1/2) nunca cria pendência (atribuição imediata, inclusive com rota ativa).
-Motoboy↔motoboy: pendência em rota ativa ou SAIU/EM_ROTA.
+Motoboy↔motoboy: pendência em rota ativa ou SAIU/EM_ROTA somente quando a base liga
+`transferencia_aceite_origem_habilitada`. Com a opção desligada (padrão), a troca é imediata.
 """
 from __future__ import annotations
 
@@ -15,7 +16,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from active_route_sync import encerrar_item_da_operacao_anterior, pacote_em_rota_ativa
-from models import Motoboy, Saida, SaidaDetail, SaidaHistorico, SaidaTransferenciaPendente, User
+from models import (
+    Motoboy,
+    Owner,
+    Saida,
+    SaidaDetail,
+    SaidaHistorico,
+    SaidaTransferenciaPendente,
+    User,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +63,15 @@ def eh_staff_role(role: Any) -> bool:
         return int(role) in ROLES_STAFF
     except (TypeError, ValueError):
         return False
+
+
+def aceite_transferencia_origem_habilitado(db: Session, sub_base: str) -> bool:
+    """Política da base. Sem owner ou com a flag desligada, a transferência é imediata."""
+    sub = (sub_base or "").strip()
+    if not sub:
+        return False
+    owner = db.scalar(select(Owner).where(Owner.sub_base == sub))
+    return bool(owner and getattr(owner, "transferencia_aceite_origem_habilitada", False))
 
 
 def status_exige_aceite_motoboy(status: Optional[str]) -> bool:
@@ -646,7 +664,7 @@ def tentar_gate_reatribuicao(
     solicitante_motoboy_id: Optional[int] = None,
     solicitante_role: Any = None,
 ) -> bool:
-    """Gate: staff nunca pendência; motoboy rota ativa ou SAIU/EM_ROTA (flag on/off igual)."""
+    """Gate: staff nunca pendência. Motoboy só aguarda aceite se a política da base estiver ligada."""
     origem_id = getattr(saida, "motoboy_id", None)
     if origem_id is None:
         return False
@@ -661,6 +679,9 @@ def tentar_gate_reatribuicao(
     )
     # Staff (root/admin/operador): atribuição/assume sempre imediata, inclusive com rota ativa.
     if is_staff:
+        return False
+
+    if not aceite_transferencia_origem_habilitado(db, sub_base):
         return False
 
     rota = pacote_em_rota_ativa(
@@ -1182,3 +1203,132 @@ def obsolecer_pendencias_da_saida(
             )
         )
     return len(rows)
+
+
+def _avisar_pendencia_encerrada_pela_politica(
+    db: Session,
+    row: SaidaTransferenciaPendente,
+    *,
+    user_id: Optional[int],
+) -> None:
+    """Avisa origem e destino: a pendência caiu e o pedido continua com o origem."""
+    sub_base = (row.sub_base or "").strip()
+    saida = db.get(Saida, int(row.id_saida))
+    label = codigo_label_saida(db, saida) if saida is not None else str(row.id_saida)
+    autor = "Operação"
+    if user_id is not None:
+        try:
+            autor = _nome_usuario(db, user_id) or autor
+        except Exception:
+            logger.exception("nome_autor_politica_transferencia_failed user_id=%s", user_id)
+    origem_id = int(row.motoboy_origem_id)
+    destino_id = (
+        int(row.motoboy_destino_id)
+        if row.motoboy_destino_id is not None
+        else (
+            int(row.solicitante_motoboy_id)
+            if row.solicitante_motoboy_id is not None
+            else None
+        )
+    )
+    texto_origem = (
+        f"{label} — a base desligou o aceite de transferência. O pedido continua com você."
+    )
+    texto_destino = (
+        f"{label} — a transferência foi cancelada. O pedido continua com o entregador atual."
+    )
+    try:
+        from motoboy_inbox_service import (
+            KIND_TRANSFERENCIA_CANCELADA,
+            REF_TRANSFERENCIA,
+            registrar_item,
+        )
+
+        registrar_item(
+            db,
+            motoboy_id=origem_id,
+            sub_base=sub_base,
+            kind=KIND_TRANSFERENCIA_CANCELADA,
+            titulo="Transferência cancelada",
+            mensagem=texto_origem,
+            ref_tipo=REF_TRANSFERENCIA,
+            ref_id=int(row.id),
+            codigo=label,
+            id_saida=int(row.id_saida),
+            peer_nome=autor,
+        )
+        if destino_id is not None and destino_id != origem_id:
+            registrar_item(
+                db,
+                motoboy_id=destino_id,
+                sub_base=sub_base,
+                kind=KIND_TRANSFERENCIA_CANCELADA,
+                titulo="Transferência cancelada",
+                mensagem=texto_destino,
+                ref_tipo=REF_TRANSFERENCIA,
+                ref_id=int(row.id),
+                codigo=label,
+                id_saida=int(row.id_saida),
+                peer_nome=autor,
+            )
+    except Exception:
+        logger.exception("inbox_transferencia_politica_failed id=%s", row.id)
+    _push_resolucao(
+        db,
+        motoboy_id=origem_id,
+        sub_base=sub_base,
+        transferencia_id=int(row.id),
+        tipo="transferencia_resolvida",
+        title="Transferência cancelada",
+        body=texto_origem,
+        resolvida_por_nome=autor,
+        codigo_label=label,
+        id_saida=int(row.id_saida),
+    )
+    if destino_id is not None and destino_id != origem_id:
+        _push_resolucao(
+            db,
+            motoboy_id=destino_id,
+            sub_base=sub_base,
+            transferencia_id=int(row.id),
+            tipo="transferencia_recusada",
+            title="Transferência cancelada",
+            body=texto_destino,
+            resolvida_por_nome=autor,
+            codigo_label=label,
+            id_saida=int(row.id_saida),
+        )
+
+
+def obsolecer_pendencias_da_sub_base(
+    db: Session,
+    *,
+    sub_base: str,
+    user_id: Optional[int] = None,
+) -> int:
+    """Invalida pendências abertas da base. Usado ao desligar o aceite em Políticas gerais."""
+    sub = (sub_base or "").strip()
+    if not sub:
+        return 0
+    pendentes = list(
+        db.scalars(
+            select(SaidaTransferenciaPendente).where(
+                SaidaTransferenciaPendente.sub_base == sub,
+                SaidaTransferenciaPendente.status == STATUS_PENDENTE,
+            )
+        ).all()
+    )
+    ids = []
+    vistos = set()
+    for row in pendentes:
+        id_saida = int(row.id_saida)
+        if id_saida in vistos:
+            continue
+        vistos.add(id_saida)
+        ids.append(id_saida)
+    total = 0
+    for id_saida in ids:
+        total += obsolecer_pendencias_da_saida(db, id_saida=int(id_saida), user_id=user_id)
+    for row in pendentes:
+        _avisar_pendencia_encerrada_pela_politica(db, row, user_id=user_id)
+    return total
