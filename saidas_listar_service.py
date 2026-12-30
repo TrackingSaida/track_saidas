@@ -148,6 +148,10 @@ def _status_group_aliases(token: str) -> List[str]:
         "ainda na base": ["na base", "na_base", "coletado"],
         "etiquetado": ["etiquetado"],
         "etiqueta gerada": ["etiquetado"],
+        "enviado sub base": ["enviado_sub_base", "enviado sub base", "ENVIADO_SUB_BASE"],
+        "enviado a sub base": ["enviado_sub_base", "enviado sub base"],
+        "recebido transportadora": ["recebido_transportadora", "recebido transportadora", "RECEBIDO_TRANSPORTADORA"],
+        "recebido da transportadora": ["recebido_transportadora", "recebido transportadora"],
     }
     normalized = list(groups.get(key, [key]))
     # Sempre incluir variantes com espaço e underscore (DB usa NA_BASE → na_base).

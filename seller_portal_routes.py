@@ -22,7 +22,6 @@ from envio_proprio_service import (
     cancelar_envio_proprio,
     criar_envio_proprio,
     pdf_from_envio,
-    require_owner_tipo_base,
 )
 from etiqueta_identidade_service import resolver_nome_exibicao, resolver_slogan
 from models import BasePreco, BaseSellerDados, EnvioProprio, Owner, Saida, SellerPortalAccess, User
@@ -244,7 +243,12 @@ def portal_patch_remetente(
         raise HTTPException(404, "Seller não encontrado.")
     dados = db.scalar(select(BaseSellerDados).where(BaseSellerDados.base_id == seller.id_base).limit(1))
     if not dados:
-        raise HTTPException(404, "Cadastro de endereço do seller não encontrado.")
+        owner = db.scalar(select(Owner).where(Owner.sub_base == seller.sub_base).limit(1))
+        if owner is None:
+            raise HTTPException(404, "Cadastro de endereço do seller não encontrado.")
+        dados = BaseSellerDados(owner_id=int(owner.id_owner), base_id=int(seller.id_base))
+        db.add(dados)
+        db.flush()
 
     cep = "".join(ch for ch in (body.cep or "") if ch.isdigit())
     if len(cep) != 8:
@@ -522,6 +526,8 @@ def staff_get_acesso(
     current_user: User = Depends(get_current_user),
 ):
     _assert_admin(current_user)
+    from envio_proprio_service import require_owner_tipo_base
+
     require_owner_tipo_base(db, current_user)
     from base import _resolve_user_sub_base
 
@@ -558,6 +564,8 @@ def staff_liberar(
     current_user: User = Depends(get_current_user),
 ):
     _assert_admin(current_user)
+    from envio_proprio_service import require_owner_tipo_base
+
     require_owner_tipo_base(db, current_user)
     from base import _resolve_user_sub_base
 
@@ -568,8 +576,7 @@ def staff_liberar(
     if not base.ativo:
         raise HTTPException(422, "Ative o seller antes de liberar o portal.")
     dados = db.scalar(select(BaseSellerDados).where(BaseSellerDados.base_id == int(body.id_base)).limit(1))
-    if not _seller_endereco_ok(dados):
-        raise HTTPException(422, "Complete o endereço do seller antes de liberar o portal.")
+    # Endereço incompleto não impede o portal; a emissão continua exigindo remetente.
 
     existente = db.scalar(
         select(SellerPortalAccess).where(
@@ -610,6 +617,9 @@ def staff_reset_senha(
     current_user: User = Depends(get_current_user),
 ):
     _assert_admin(current_user)
+    from envio_proprio_service import require_owner_tipo_base
+
+    require_owner_tipo_base(db, current_user)
     from base import _resolve_user_sub_base
 
     sub_base = _resolve_user_sub_base(db, current_user)
@@ -634,6 +644,9 @@ def staff_patch_acesso(
     current_user: User = Depends(get_current_user),
 ):
     _assert_admin(current_user)
+    from envio_proprio_service import require_owner_tipo_base
+
+    require_owner_tipo_base(db, current_user)
     from base import _resolve_user_sub_base
 
     sub_base = _resolve_user_sub_base(db, current_user)

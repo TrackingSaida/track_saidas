@@ -90,6 +90,8 @@ class Owner(Base):
     teste = Column(Boolean, nullable=False, server_default=text("false"))
     # Tipo: "base" (Seller) ou "subbase" (Base) — afeta labels no menu e páginas
     tipo_owner = Column(Text, nullable=False, server_default=text("'subbase'"))
+    # bases | sellers | ambos. Owner tipo base fica travado em sellers.
+    clientes_modo = Column(Text, nullable=False, server_default=text("'bases'"))
     # Nome institucional para relatórios (ex.: razão social / "Emitido por")
     nome_fantasia = Column(Text, nullable=True)
     # Data de criação da conta / início da parceria. Nulo no legado até o root informar.
@@ -131,6 +133,8 @@ class Owner(Base):
     pix_receber_tipo = Column(Text, nullable=True)
     # n = vários coletores sem restrição; um = um por vez (409 + Ajudar)
     coleta_participantes_modo = Column(Text, nullable=False, server_default=text("'n'"))
+    # Transportadora pode ver que a coletora entregou com comprovante. Padrão desligada.
+    ver_prova_entrega_coletora = Column(Boolean, nullable=False, server_default=text("false"))
 
     def __repr__(self) -> str:
         return f"<Owner id_owner={self.id_owner} username={self.username!r} ativo={self.ativo}>"
@@ -146,14 +150,14 @@ class BaseSellerDados(Base):
     owner_id = Column(BigInteger, ForeignKey("owner.id_owner", ondelete="CASCADE"), nullable=False)
     base_id = Column(BigInteger, ForeignKey("base.id_base", ondelete="CASCADE"), nullable=True)
 
-    cnpj = Column(Text, nullable=False)
-    rua = Column(Text, nullable=False)
-    numero = Column(Text, nullable=False)
+    cnpj = Column(Text, nullable=True)
+    rua = Column(Text, nullable=True)
+    numero = Column(Text, nullable=True)
     complemento = Column(Text, nullable=True)
-    bairro = Column(Text, nullable=False)
-    cidade = Column(Text, nullable=False)
+    bairro = Column(Text, nullable=True)
+    cidade = Column(Text, nullable=True)
     estado = Column(Text, nullable=True)
-    cep = Column(Text, nullable=False)
+    cep = Column(Text, nullable=True)
     chave_pix = Column(Text, nullable=True)
     # cpf | cnpj | telefone | email | aleatoria. Nulo em chave antiga, sem tipo.
     chave_pix_tipo = Column(Text, nullable=True)
@@ -258,6 +262,56 @@ class MotoboyCadastroConvite(Base):
     ip_origem = Column(Text, nullable=True)
     aceite_privacidade_em = Column(DateTime(timezone=False), nullable=False)
     created_at = Column(DateTime(timezone=False), nullable=False, server_default=func.now())
+
+
+class SellerConvite(Base):
+    __tablename__ = "seller_convite"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    sub_base = Column(Text, nullable=False)
+    token = Column(Text, nullable=False, unique=True)
+    tipo = Column(Text, nullable=False)  # seller | autocadastro
+    id_base = Column(BigInteger, ForeignKey("base.id_base", ondelete="CASCADE"), nullable=True)
+    oauth_state = Column(Text, nullable=True)
+    criado_por_user_id = Column(BigInteger, nullable=True)
+    expira_em = Column(DateTime(timezone=False), nullable=False)
+    limite_usos = Column(Integer, nullable=True)
+    ativo = Column(Boolean, nullable=False, server_default=text("true"))
+    created_at = Column(DateTime(timezone=False), nullable=False, server_default=func.now())
+
+
+class SellerConviteUso(Base):
+    __tablename__ = "seller_convite_uso"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    convite_id = Column(BigInteger, ForeignKey("seller_convite.id", ondelete="CASCADE"), nullable=False)
+    sub_base = Column(Text, nullable=False)
+    id_base = Column(BigInteger, ForeignKey("base.id_base", ondelete="SET NULL"), nullable=True)
+    uso_token = Column(Text, nullable=True)
+    oauth_state = Column(Text, nullable=True)
+    ip_origem = Column(Text, nullable=True)
+    aceite_privacidade_em = Column(DateTime(timezone=False), nullable=False)
+    cobertura_confirmada_em = Column(DateTime(timezone=False), nullable=True)
+    ml_autorizado = Column(Boolean, nullable=False, server_default=text("false"))
+    shopee_autorizado = Column(Boolean, nullable=False, server_default=text("false"))
+    portal_criado = Column(Boolean, nullable=False, server_default=text("false"))
+    created_at = Column(DateTime(timezone=False), nullable=False, server_default=func.now())
+
+
+class CoberturaMapaRegiao(Base):
+    __tablename__ = "cobertura_mapa_regiao"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    codigo = Column(Text, nullable=False, unique=True)
+    nome = Column(Text, nullable=False)
+    municipio = Column(Text, nullable=False)
+    grupo = Column(Text, nullable=False)
+    prefixos = Column(Text, nullable=False)  # prefixos de 3 dígitos separados por vírgula
+    svg_x = Column(Integer, nullable=False, server_default=text("0"))
+    svg_y = Column(Integer, nullable=False, server_default=text("0"))
+    svg_w = Column(Integer, nullable=False, server_default=text("40"))
+    svg_h = Column(Integer, nullable=False, server_default=text("28"))
+    ativo = Column(Boolean, nullable=False, server_default=text("true"))
 
 
 # ==========================
@@ -471,6 +525,7 @@ class Saida(Base):
     id_coleta = Column(BigInteger, ForeignKey("coletas.id_coleta"), nullable=True)
     qr_payload_raw = Column(Text, nullable=True)  # Payload bruto do QR (ML) para gerar etiqueta reconhecível
     ml_shipment_id = Column(BigInteger, nullable=True, index=True)  # vínculo envio ML (evita duplicata no auto-fill)
+    hub_shipment_id = Column(BigInteger, nullable=True, index=True)  # envio canônico do Hub; unique por (sub_base, hub_shipment_id)
     ml_order_id = Column(BigInteger, nullable=True)  # opcional: id do pedido no ML
     ml_pack_id = Column(BigInteger, nullable=True)  # Pack ID exibido na etiqueta ML (quando a venda tem pack)
     shopee_order_sn = Column(Text, nullable=True)  # nº do pedido Shopee; o código do pacote é o rastreio BR…
@@ -640,7 +695,7 @@ class MLConexao(Base):
     sub_base = Column(Text, nullable=False, index=True)
     user_id_ml = Column(BigInteger, nullable=False, index=True)
     user_nickname_ml = Column(Text, nullable=True)
-    # Seller cadastrado (tabela base); sem vínculo o sync não importa pedidos.
+    # Seller cadastrado (tabela base). Sem vínculo o sync cria o cadastro mínimo.
     id_base = Column(BigInteger, ForeignKey("base.id_base", ondelete="SET NULL"), nullable=True, index=True)
     access_token = Column(Text, nullable=False)
     refresh_token = Column(Text, nullable=False)
@@ -657,13 +712,16 @@ class MLConexao(Base):
 # ==========================
 class ShopeeToken(Base):
     __tablename__ = "shopee_tokens"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "sub_base", name="uq_shopee_tokens_shop_sub_base"),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     shop_id = Column(BigInteger, nullable=False)
     main_account_id = Column(BigInteger, nullable=True)
     sub_base = Column(Text, nullable=True)
     shop_name = Column(Text, nullable=True)  # nome da loja (Get Shop Info API)
-    # Seller cadastrado (tabela base); sem vínculo o sync não importa pedidos.
+    # Seller cadastrado (tabela base). Sem vínculo o sync cria o cadastro mínimo.
     id_base = Column(BigInteger, ForeignKey("base.id_base", ondelete="SET NULL"), nullable=True, index=True)
 
     access_token = Column(Text, nullable=False)
@@ -2026,3 +2084,16 @@ class PesquisaBetaContato(Base):
     perfil = Column(Text, nullable=False)
     whatsapp = Column(Text, nullable=False)
     created_at = Column(DateTime(timezone=False), nullable=False, server_default=func.now())
+
+
+# Hub de Integrações (tabelas novas; flags desligadas até o rollout)
+from hub_models import (  # noqa: E402,F401
+    HubScanAudit,
+    HubShipment,
+    IntegrationAccount,
+    IntegrationAuthEvent,
+    IntegrationCommercialLink,
+    IntegrationCoverageEvent,
+    IntegrationCoverageRange,
+    IntegrationCredential,
+)

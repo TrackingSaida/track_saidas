@@ -134,8 +134,36 @@ def ml_int_callback(
     success_page = f"{base_url}/autenticacao-sucesso.html"
 
     expires_at = datetime.utcnow() + timedelta(seconds=expires_in)
-    sub_base_value = _normalize_sub_base(state)
+    onboarding_ctx = None
+    from seller_onboarding_oauth import (
+        eh_state_onboarding,
+        resolver_state_onboarding,
+        url_onboarding,
+        url_onboarding_invalido,
+        vincular_ml_onboarding,
+    )
+
+    if eh_state_onboarding(state):
+        try:
+            onboarding_ctx = resolver_state_onboarding(db, state)
+        except ValueError:
+            return RedirectResponse(url=url_onboarding_invalido())
+        sub_base_value = onboarding_ctx.sub_base if onboarding_ctx else ""
+    else:
+        sub_base_value = _normalize_sub_base(state)
     nickname = (user_me.get("nickname") or "").strip()
+    ja_autenticado = False
+    from seller_minimo_service import cobertura_conflita_ml, ml_ja_autenticado
+
+    ja_autenticado = bool(ml_ja_autenticado(db, int(user_id_ml)))
+    if sub_base_value and cobertura_conflita_ml(db, int(user_id_ml), sub_base_value):
+        if onboarding_ctx is not None:
+            return RedirectResponse(
+                url=url_onboarding(onboarding_ctx.token, ml="erro", motivo="cobertura")
+            )
+        return RedirectResponse(
+            url=f"{base_url}/tracking-autenticacao.html?ml=erro&motivo=cobertura"
+        )
 
     # Nome fantasia do owner para exibir na página de sucesso (prioridade sobre sub_base)
     nome_fantasia = None
@@ -143,6 +171,13 @@ def ml_int_callback(
         owner = db.scalar(select(Owner).where(Owner.sub_base == sub_base_value))
         if owner:
             nome_fantasia = (getattr(owner, "nome_fantasia", None) or "").strip() or None
+        if onboarding_ctx is None and owner is not None:
+            from clientes_modo import owner_trabalha_com_sellers
+
+            if not owner_trabalha_com_sellers(owner):
+                return RedirectResponse(
+                    url=f"{base_url}/tracking-autenticacao.html?ml=erro&motivo=modo"
+                )
 
     def success_url() -> str:
         params = ["ml=ok"]
@@ -165,6 +200,48 @@ def ml_int_callback(
         expires_at=expires_at,
         nickname=nickname,
     )
+    from seller_minimo_service import replicar_tokens_ml
+
+    replicar_tokens_ml(db, int(user_id_ml), access_token, refresh_token, expires_at)
+    db.commit()
+    try:
+        from hub_accounts_service import registrar_oauth_ml
+
+        registrar_oauth_ml(
+            db,
+            user_id_ml=int(user_id_ml),
+            sub_base=sub_base_value,
+            access_token=access_token,
+            refresh_token=refresh_token,
+            expires_at=expires_at,
+            nickname=nickname,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+    if onboarding_ctx is not None:
+        vinculado = False
+        try:
+            vinculado = bool(
+                vincular_ml_onboarding(db, onboarding_ctx, int(user_id_ml), nickname=nickname)
+            )
+        except Exception:
+            db.rollback()
+        if not vinculado:
+            db.rollback()
+            orfas = (
+                db.query(MLConexao)
+                .filter(MLConexao.sub_base == sub_base_value, MLConexao.user_id_ml == int(user_id_ml), MLConexao.id_base.is_(None))
+                .all()
+            )
+            for orfa in orfas:
+                db.delete(orfa)
+            db.commit()
+        if vinculado and ja_autenticado:
+            return RedirectResponse(
+                url=url_onboarding(onboarding_ctx.token, ml="ok", ja="1")
+            )
+        return RedirectResponse(url=url_onboarding(onboarding_ctx.token, ml="ok" if vinculado else "erro"))
     return RedirectResponse(url=success_url())
 
 
@@ -177,6 +254,9 @@ def ml_int_sellers(
     """Lista conexões (sellers) da sub_base do usuário (1 linha por user_id_ml)."""
     if user.role not in (0, 1):
         raise HTTPException(403, "Acesso restrito a root e admin.")
+    from clientes_modo import exigir_staff_trabalha_sellers
+
+    exigir_staff_trabalha_sellers(db, user)
     sub_base = getattr(user, "sub_base", None)
     q = db.query(MLConexao).filter(MLConexao.sub_base == sub_base)
     conexoes = q.order_by(MLConexao.criado_em.desc(), MLConexao.id.desc()).all()
@@ -205,8 +285,8 @@ def ml_int_sellers(
             "sub_base": c.sub_base,
             "status": ml_conexao_status(c),
             "criado_em": c.criado_em.isoformat() if c.criado_em else None,
-            "id_base": c.id_base if c.id_base in nomes_base else None,
-            "base_nome": nomes_base.get(c.id_base),
+            "id_base": c.id_base,
+            "base_nome": (nomes_base.get(c.id_base) or "").strip() or None,
         }
         for c in unicos
     ]
@@ -258,6 +338,9 @@ def ml_int_vincular_seller(
     """Associa (ou desassocia, com id_base=null) a conta ML a um seller cadastrado da mesma sub_base."""
     if user.role not in (0, 1):
         raise HTTPException(403, "Acesso restrito a root e admin.")
+    from clientes_modo import exigir_staff_trabalha_sellers
+
+    exigir_staff_trabalha_sellers(db, user)
     sub_base = getattr(user, "sub_base", None)
     if not sub_base:
         raise HTTPException(400, "Usuário sem sub_base.")
@@ -310,6 +393,9 @@ def ml_int_volume_pendente(
     """Pedidos do seller ainda não entregues (para dimensionar coleta)."""
     if user.role not in (0, 1):
         raise HTTPException(403, "Acesso restrito.")
+    from clientes_modo import exigir_staff_trabalha_sellers
+
+    exigir_staff_trabalha_sellers(db, user)
     sub_base = getattr(user, "sub_base", None)
     try:
         token = get_valid_access_token(db, user_id_ml, sub_base)
@@ -359,6 +445,9 @@ def ml_int_vendas_seller(
     """
     if user.role not in (0, 1):
         raise HTTPException(403, "Acesso restrito.")
+    from clientes_modo import exigir_staff_trabalha_sellers
+
+    exigir_staff_trabalha_sellers(db, user)
     sub_base = getattr(user, "sub_base", None)
     try:
         token = get_valid_access_token(db, user_id_ml, sub_base)
@@ -401,6 +490,9 @@ def ml_int_envios_seller(
     """
     if user.role not in (0, 1):
         raise HTTPException(403, "Acesso restrito.")
+    from clientes_modo import exigir_staff_trabalha_sellers
+
+    exigir_staff_trabalha_sellers(db, user)
     sub_base = getattr(user, "sub_base", None)
     data = _listar_pendentes_ou_http(db, user_id_ml, sub_base, dias=dias, max_pedidos=max_pedidos)
     ja_registrados = saidas_existentes_por_shipment(db, sub_base, data["envios"])
@@ -425,6 +517,9 @@ def ml_int_envio_detail(
     """Detalhes do envio (roteirização). Requer que o shipment pertença a um seller conectado à sub_base."""
     if user.role not in (0, 1):
         raise HTTPException(403, "Acesso restrito.")
+    from clientes_modo import exigir_staff_trabalha_sellers
+
+    exigir_staff_trabalha_sellers(db, user)
     sub_base = getattr(user, "sub_base", None)
     conexoes = db.query(MLConexao).filter(MLConexao.sub_base == sub_base).all()
     if not conexoes:
@@ -461,6 +556,9 @@ def ml_int_envio_by_tracking(
     """Busca envio por tracking_number. Retorna primeiro encontrado entre os sellers da sub_base."""
     if user.role not in (0, 1):
         raise HTTPException(403, "Acesso restrito.")
+    from clientes_modo import exigir_staff_trabalha_sellers
+
+    exigir_staff_trabalha_sellers(db, user)
     sub_base = getattr(user, "sub_base", None)
     conexoes = db.query(MLConexao).filter(MLConexao.sub_base == sub_base).all()
     for c in conexoes:
@@ -501,6 +599,9 @@ def ml_int_etiqueta(
     """Geração/reimpressão de etiqueta. Endpoint oficial BR a confirmar na doc ML."""
     if user.role not in (0, 1):
         raise HTTPException(403, "Acesso restrito.")
+    from clientes_modo import exigir_staff_trabalha_sellers
+
+    exigir_staff_trabalha_sellers(db, user)
     sub_base = getattr(user, "sub_base", None)
     conexoes = db.query(MLConexao).filter(MLConexao.sub_base == sub_base).all()
     for c in conexoes:
@@ -544,12 +645,15 @@ def ml_int_sync_envios(
     max_pedidos: int = Query(300, ge=50, le=1000),
 ):
     """
-    Para cada seller ML vinculado a um seller cadastrado, busca envios Flex prontos para coleta
-    e cria Saida (aguardando_coleta) + SaidaDetail (destinatário). Conta sem vínculo é pulada
-    com motivo "sem_vinculo".
+    Para cada conta ML autenticada da sub_base, busca envios Flex prontos para coleta
+    e cria Saida (aguardando_coleta) + SaidaDetail (destinatário). Sem vínculo manual,
+    o cadastro mínimo nasce do id da conta.
     """
     if user.role not in (0, 1):
         raise HTTPException(403, "Acesso restrito.")
+    from clientes_modo import exigir_staff_trabalha_sellers
+
+    exigir_staff_trabalha_sellers(db, user)
     sub_base = getattr(user, "sub_base", None)
     if not sub_base:
         raise HTTPException(400, "Usuário sem sub_base.")

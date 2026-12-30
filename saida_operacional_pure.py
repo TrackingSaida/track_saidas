@@ -53,6 +53,8 @@ EVENTOS_UI_ULTIMA_ACAO = {
     "saida_removida_antes_confirmacao",
     "rota_iniciada",
     "rota_preparada",
+    "hub_copia_envio",
+    "hub_transferencia_recebida",
 }
 
 ROTULOS_ACAO = {
@@ -89,6 +91,8 @@ ROTULOS_ACAO = {
     "coleta": "Pacote coletado",
     "ml_int_sync": "Importado do Mercado Livre",
     "shopee_int_sync": "Importado da Shopee",
+    "hub_copia_envio": "Dados do pacote recebidos",
+    "hub_transferencia_recebida": "Recebido da transportadora",
     "cancelado_plataforma": "Cancelado na plataforma: verificar devolução",
     "base_transferida": "Transferiu base da coleta",
     "etiqueta_gerada": "Emitiu etiqueta",
@@ -149,6 +153,8 @@ ROTULOS_SITUACAO = {
     "ETIQUETADO": "Etiqueta gerada",
     "COLETADO": "Coletado",
     "AGUARDANDO_COLETA": "Aguardando coleta",
+    "ENVIADO_SUB_BASE": "Enviado à sub-base",
+    "RECEBIDO_TRANSPORTADORA": "Recebido da transportadora",
 }
 
 _STATUS_CONTA_COMO_SAIU = {

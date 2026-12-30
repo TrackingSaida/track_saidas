@@ -174,16 +174,23 @@ def _db_com_conexoes(conexoes, base_row):
     return db
 
 
+@patch("cobertura_cep_service.list_prefixos_ativos", return_value=[])
+@patch("seller_minimo_service.garantir_seller_minimo")
+@patch("ml_int_service.saidas_existentes_por_shipment", return_value={})
 @patch("ml_int_service.listar_envios_flex_pendentes")
-def test_sync_pula_conta_sem_vinculo(mock_listar):
+def test_sync_importa_conta_sem_vinculo_manual(mock_listar, _exist, mock_minimo, _prefixos):
     conexao = MagicMock(user_id_ml=111, user_nickname_ml="NICK", id_base=None)
+    mock_minimo.return_value = MagicMock(id_base=9, base=None)
     db = _db_com_conexoes([conexao], None)
+    db.get_bind.return_value.dialect.name = "sqlite"
+    mock_listar.return_value = {"erros": [], "envios": []}
 
     out = sync_envios_sub_base(db, "BASE")
 
-    mock_listar.assert_not_called()
-    assert out["criados"] == 0
-    assert out["sellers"][0]["motivo"] == "sem_vinculo"
+    mock_listar.assert_called_once()
+    mock_minimo.assert_called_once()
+    assert out["sellers"][0]["motivo"] is None
+    assert out["sellers"][0]["base_nome"] == "NICK"
 
 
 @patch("ml_int_service.saidas_existentes_por_shipment", return_value={})

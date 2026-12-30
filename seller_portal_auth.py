@@ -71,6 +71,8 @@ def get_current_seller(
     owner = db.scalar(select(Owner).where(Owner.sub_base == (access.sub_base or "").strip()))
     if not owner or not owner.ativo:
         raise HTTPException(status_code=403, detail="Operação bloqueada")
+    if (getattr(owner, "tipo_owner", None) or "").strip().lower() != "base":
+        raise HTTPException(status_code=403, detail="Portal de etiquetas disponível apenas para operação do tipo Base.")
     return SellerContext(access, owner)
 
 
@@ -83,6 +85,11 @@ def authenticate_seller(db: Session, login: str, password: str) -> SellerPortalA
         raise HTTPException(401, "Login ou senha incorretos")
     if not verify_password(password, access.password_hash):
         raise HTTPException(401, "Login ou senha incorretos")
+    owner = db.scalar(select(Owner).where(Owner.sub_base == (access.sub_base or "").strip()))
+    if not owner or not owner.ativo:
+        raise HTTPException(status_code=403, detail="Operação bloqueada")
+    if (getattr(owner, "tipo_owner", None) or "").strip().lower() != "base":
+        raise HTTPException(status_code=403, detail="Portal de etiquetas disponível apenas para operação do tipo Base.")
     access.last_login_at = datetime.utcnow()
     db.commit()
     db.refresh(access)

@@ -331,6 +331,7 @@ class SaidaLerIn(BaseModel):
     registrar_nao_coletado: bool = False
     qr_payload_raw: Optional[str] = None  # Payload bruto do QR (ML) para etiqueta reconhecível
     origem: Optional[str] = "manual"  # camera | manual | selecao — motoboy precisa de permissão para manual
+    id_vinculo_sub_base: Optional[int] = None  # Saída para SUB_BASE ROTEVO: transfere sem motoboy
 
 
 class ConfirmarNovaSaidaMesmoEntregadorIn(BaseModel):
@@ -430,6 +431,7 @@ class SaidaDetalheCompletoOut(BaseModel):
     # Conta ML/loja Shopee vinculada ao seller (base) da saída, na mesma sub_base.
     conta_nickname: Optional[str] = None
     detail: Optional[SaidaDetailOut] = None
+    coletora_entrega: Optional[Dict[str, Any]] = None
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -473,6 +475,10 @@ def normalizar_status_saida(raw: Optional[str]) -> str:
         return "coletado"
     if lower == "aguardando_coleta":
         return "aguardando_coleta"
+    if lower in ("enviado_sub_base", "enviado à sub-base", "enviado a sub-base"):
+        return "ENVIADO_SUB_BASE"
+    if lower in ("recebido_transportadora", "recebido da transportadora"):
+        return "RECEBIDO_TRANSPORTADORA"
     if lower in ("não coletado", "nao coletado", "não coletada", "nao coletada"):
         return "não coletado"
     if lower in ("na_base", "na base"):
@@ -992,6 +998,66 @@ def registrar_saida(
     qr_raw = getattr(payload, "qr_payload_raw", None)
     store_qr = _should_store_qr_payload_raw(servico, qr_raw)
 
+    from hub_ownership import checar_propriedade_bipagem, raise_pacote_indisponivel
+
+    bloqueio_hub = checar_propriedade_bipagem(
+        db,
+        sub_base=sub_base,
+        codigo=codigo,
+        qr_payload_raw=qr_raw,
+        saida_local=None,
+    )
+    if bloqueio_hub is not None:
+        raise_pacote_indisponivel()
+
+    from hub_copia import STATUS_RECEBIDO_TRANSPORTADORA, garantir_copia_leitura
+
+    copiada = garantir_copia_leitura(
+        db,
+        sub_base=sub_base,
+        codigo=codigo,
+        saida_local=None,
+        status_inicial=STATUS_RECEBIDO_TRANSPORTADORA,
+        username=username,
+        user_id=getattr(current_user, "id", None),
+        qr_payload_raw=qr_raw,
+    )
+    if copiada is not None:
+        st_copia = normalizar_status_saida(copiada.status)
+        if st_copia != STATUS_RECEBIDO_TRANSPORTADORA:
+            raise HTTPException(
+                409,
+                {"code": "DUPLICATE_SAIDA", "message": f"Código '{codigo}' já registrado."},
+            )
+        copiada.status = status_val
+        copiada.entregador = entregador_nome
+        copiada.entregador_id = entregador_id
+        db.add(
+            SaidaHistorico(
+                id_saida=copiada.id_saida,
+                evento="lido",
+                status_anterior=STATUS_RECEBIDO_TRANSPORTADORA,
+                status_novo=status_val,
+                user_id=getattr(current_user, "id", None),
+            )
+        )
+        if ignorar_coleta and status_val == "saiu":
+            db.add(
+                OwnerCobrancaItem(
+                    sub_base=sub_base,
+                    id_coleta=None,
+                    id_saida=copiada.id_saida,
+                    valor=owner_valor,
+                )
+            )
+        try:
+            db.commit()
+            db.refresh(copiada)
+        except Exception as e:
+            db.rollback()
+            raise HTTPException(500, f"Erro ao registrar saída: {e}")
+        return SaidaOut.model_validate(copiada)
+
     try:
         row = Saida(
             sub_base=sub_base,
@@ -1080,8 +1146,30 @@ def ler_saida(
     motoboy_id: Optional[int] = None
     entregador_id: Optional[int] = None
     entregador_nome: str = ""
+    vinculo_transferencia = None
 
-    if payload.motoboy_id is not None:
+    if payload.id_vinculo_sub_base is not None:
+        from hub_copia import regra_dois_owners_ativa, vinculo_ativo_da_origem
+
+        if not regra_dois_owners_ativa():
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "TRANSFERENCIA_INDISPONIVEL",
+                    "message": "A transferência para sub-base ainda não está ativa nesta operação.",
+                },
+            )
+        vinculo_transferencia = vinculo_ativo_da_origem(db, sub_base, int(payload.id_vinculo_sub_base))
+        if vinculo_transferencia is None:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "SUB_BASE_SEM_VINCULO",
+                    "message": "Vincule a sub-base a outra operação ROTEVO antes de enviar o pacote.",
+                },
+            )
+        entregador_nome = (vinculo_transferencia.nome or "Sub-base").strip()
+    elif payload.motoboy_id is not None:
         motoboy = _resolve_motoboy_for_subbase(db, sub_base, payload.motoboy_id)
         motoboy_id = motoboy.id_motoboy
         entregador_nome = _get_motoboy_nome(db, motoboy)
@@ -1105,12 +1193,47 @@ def ler_saida(
     )
     # Flag on: staff e motoboy bipam em AGUARDANDO + sessão; atribuição/push no Finalizar.
     # Flag off: legado SAIU_PARA_ENTREGA imediato (staff e motoboy).
-    fluxo_sessoes = bool(fluxo_sessoes_owner)
+    fluxo_sessoes = bool(fluxo_sessoes_owner) and vinculo_transferencia is None
     status_saida_lida = (
-        STATUS_AGUARDANDO_CONFIRMACAO_SAIDA
+        "ENVIADO_SUB_BASE"
+        if vinculo_transferencia is not None
+        else STATUS_AGUARDANDO_CONFIRMACAO_SAIDA
         if fluxo_sessoes
         else STATUS_SAIU_PARA_ENTREGA
     )
+
+    def _status_final_leitura() -> str:
+        if vinculo_transferencia is not None:
+            return "ENVIADO_SUB_BASE"
+        return status_saida_lida if motoboy_id else "saiu"
+
+    def _exigir_transferencia(row: Saida) -> None:
+        if vinculo_transferencia is None:
+            return
+        if str(getattr(row, "status", "") or "").strip().upper() != "ENVIADO_SUB_BASE":
+            return
+        from hub_copia import transferir_para_sub_base
+
+        dest = transferir_para_sub_base(
+            db,
+            saida_origem=row,
+            vinculo=vinculo_transferencia,
+            user_id=getattr(current_user, "id", None),
+        )
+        if dest is None:
+            db.rollback()
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "TRANSFERENCIA_NAO_REALIZADA",
+                    "message": "Não foi possível enviar o pacote à sub-base. Confira o código completo, o vínculo e a cobertura de CEP.",
+                },
+            )
+
+    def _commit_leitura(row: Saida) -> None:
+        _exigir_transferencia(row)
+        db.commit()
+        db.refresh(row)
 
     def _vincular_sessao(row: Saida):
         if not fluxo_sessoes or motoboy_id is None:
@@ -1166,6 +1289,31 @@ def ler_saida(
         )
     )
 
+    from hub_ownership import checar_propriedade_bipagem
+
+    bloqueio_hub = checar_propriedade_bipagem(
+        db,
+        sub_base=sub_base,
+        codigo=codigo,
+        qr_payload_raw=qr_payload_raw,
+        saida_local=existente,
+    )
+    if bloqueio_hub is not None:
+        return bloqueio_hub
+
+    from hub_copia import STATUS_RECEBIDO_TRANSPORTADORA, garantir_copia_leitura
+
+    existente = garantir_copia_leitura(
+        db,
+        sub_base=sub_base,
+        codigo=codigo,
+        saida_local=existente,
+        status_inicial=STATUS_RECEBIDO_TRANSPORTADORA,
+        username=username,
+        user_id=getattr(current_user, "id", None),
+        qr_payload_raw=qr_payload_raw,
+    )
+
     if existente is None:
         raise_if_selecao_sem_registro(origem_leitura)
         from envio_proprio_service import admitir_envio_proprio_no_tenant, get_envio_by_codigo_global, is_codigo_rte
@@ -1188,7 +1336,7 @@ def ler_saida(
                 db,
                 sub_base=sub_base,
                 codigo=codigo,
-                status_inicial=status_saida_lida if motoboy_id else "saiu",
+                status_inicial=_status_final_leitura(),
                 username=username,
                 user_id=getattr(current_user, "id", None),
                 evento_historico="leitura_saida" if fluxo_sessoes else "lido",
@@ -1207,8 +1355,10 @@ def ler_saida(
                     )
                 )
                 try:
-                    db.commit()
-                    db.refresh(admitida)
+                    _commit_leitura(admitida)
+                except HTTPException:
+                    db.rollback()
+                    raise
                 except Exception as e:
                     db.rollback()
                     raise HTTPException(500, f"Erro ao registrar saída: {e}")
@@ -1239,7 +1389,7 @@ def ler_saida(
             return JSONResponse(status_code=422, content=gate)
         # status: "saiu" quando sem coleta; "não coletado" quando usuário confirmou registrar mesmo assim
         status_inicial = "não coletado" if permitir_soft else (
-            status_saida_lida if motoboy_id else "saiu"
+            _status_final_leitura()
         )
         store_qr = _should_store_qr_payload_raw(servico, qr_payload_raw)
         try:
@@ -1274,8 +1424,7 @@ def ler_saida(
             )
             qr_result = apply_qr_payload_if_needed(row, None, servico)
             sessao = _vincular_sessao(row)
-            db.commit()
-            db.refresh(row)
+            _commit_leitura(row)
         except HTTPException:
             db.rollback()
             raise
@@ -1299,6 +1448,24 @@ def ler_saida(
     # Existe: decidir por status e entregador
     status_norm = normalizar_status_saida(existente.status)
 
+    if status_norm == "ENVIADO_SUB_BASE":
+        if vinculo_transferencia is None:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "JA_ENVIADO_SUB_BASE",
+                    "message": "Este pacote já foi enviado à sub-base.",
+                },
+            )
+        try:
+            _commit_leitura(existente)
+        except HTTPException:
+            raise
+        except Exception:
+            db.rollback()
+            raise HTTPException(500, "Erro ao transferir o pacote para a sub-base.")
+        return _resposta_leitura(existente, apply_qr_payload_if_needed(existente, qr_payload_raw, servico), None)
+
     if status_norm == "ETIQUETADO":
         gate = avaliar_prerequisito_saida(
             coleta_habilitada=coleta_habilitada,
@@ -1311,7 +1478,7 @@ def ler_saida(
             return JSONResponse(status_code=422, content=gate)
         # Sem pré-requisito: promove etiqueta → saiu
         status_anterior = existente.status
-        existente.status = status_saida_lida if motoboy_id else "saiu"
+        existente.status = _status_final_leitura()
         existente.entregador_id = entregador_id
         existente.entregador = entregador_nome
         if motoboy_id is not None:
@@ -1336,8 +1503,10 @@ def ler_saida(
             )
         )
         try:
-            db.commit()
-            db.refresh(existente)
+            _commit_leitura(existente)
+        except HTTPException:
+            db.rollback()
+            raise
         except Exception:
             db.rollback()
             raise HTTPException(500, "Erro ao atualizar saída.")
@@ -1352,28 +1521,75 @@ def ler_saida(
         return _resposta_leitura(existente, qr_result, sessao)
 
     if status_norm == "aguardando_coleta":
-        # Pedido sincronizado (ML/Shopee) só vira Coletado pela coleta, que registra a cobrança.
-        return JSONResponse(
-            status_code=422,
-            content={
-                "code": "AGUARDANDO_COLETA",
-                "message": "Este pedido ainda não foi coletado. Registre a coleta na tela de Coleta antes da saída.",
-            },
-        )
+        from hub_flex import flex_aplicavel, registrar_coleta_implicita
 
-    if status_norm == "coletado":
+        if not flex_aplicavel(existente):
+            # Pedido sincronizado (ML/Shopee) só vira Coletado pela coleta, que registra a cobrança.
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "code": "AGUARDANDO_COLETA",
+                    "message": "Este pedido ainda não foi coletado. Registre a coleta na tela de Coleta antes da saída.",
+                },
+            )
+        status_anterior = existente.status
+        existente.status = _status_final_leitura()
+        existente.entregador_id = entregador_id
+        existente.entregador = entregador_nome
+        if motoboy_id is not None:
+            existente.motoboy_id = motoboy_id
+        qr_result = apply_qr_payload_if_needed(existente, qr_payload_raw, servico)
+        sessao = _vincular_sessao(existente)
+        registrar_coleta_implicita(
+            db,
+            existente,
+            origem="saida",
+            user_id=getattr(current_user, "id", None),
+            status_anterior=status_anterior,
+        )
+        db.add(
+            SaidaHistorico(
+                id_saida=existente.id_saida,
+                evento="leitura_saida" if fluxo_sessoes else "lido",
+                status_anterior=status_anterior,
+                status_novo=existente.status,
+                user_id=getattr(current_user, "id", None),
+            )
+        )
+        try:
+            _commit_leitura(existente)
+        except HTTPException:
+            db.rollback()
+            raise
+        except Exception:
+            db.rollback()
+            raise HTTPException(500, "Erro ao atualizar saída.")
+        _enqueue_atribuicao_push_externa(
+            db,
+            current_user=current_user,
+            sub_base=sub_base,
+            motoboy_id=motoboy_id,
+            codigo=existente.codigo,
+            saida=existente,
+        )
+        return _resposta_leitura(existente, qr_result, sessao)
+
+    if status_norm == "coletado" or status_norm == "RECEBIDO_TRANSPORTADORA":
+        from hub_flex import flex_aplicavel
+
         gate = avaliar_prerequisito_saida(
             coleta_habilitada=coleta_habilitada,
             entrada_habilitada=entrada_habilitada,
             saida_existe=True,
             status_norm=status_norm,
             exigir_coleta_antes_da_entrada=exigir_coleta_antes_da_entrada,
+            pacote_integrado_flex=flex_aplicavel(existente),
         )
         if gate:
             return JSONResponse(status_code=422, content=gate)
         # coletado → UPDATE para saiu / SAIU_PARA_ENTREGA
         status_anterior = existente.status
-        existente.status = status_saida_lida if motoboy_id else "saiu"
+        existente.status = _status_final_leitura()
         existente.entregador_id = entregador_id
         existente.entregador = entregador_nome
         if motoboy_id is not None:
@@ -1390,8 +1606,10 @@ def ler_saida(
             )
         )
         try:
-            db.commit()
-            db.refresh(existente)
+            _commit_leitura(existente)
+        except HTTPException:
+            db.rollback()
+            raise
         except Exception:
             db.rollback()
             raise HTTPException(500, "Erro ao atualizar saída.")
@@ -1407,7 +1625,7 @@ def ler_saida(
 
     if status_norm == STATUS_NA_BASE:
         status_anterior = existente.status
-        existente.status = status_saida_lida if motoboy_id else "saiu"
+        existente.status = _status_final_leitura()
         existente.entregador_id = entregador_id
         existente.entregador = entregador_nome
         if motoboy_id is not None:
@@ -1424,8 +1642,10 @@ def ler_saida(
             )
         )
         try:
-            db.commit()
-            db.refresh(existente)
+            _commit_leitura(existente)
+        except HTTPException:
+            db.rollback()
+            raise
         except Exception:
             db.rollback()
             raise HTTPException(500, "Erro ao atualizar saída.")
@@ -1440,6 +1660,8 @@ def ler_saida(
         return _resposta_leitura(existente, qr_result, sessao)
 
     if not _status_ja_em_rota_ou_saida(status_norm):
+        from hub_flex import flex_aplicavel
+
         gate = avaliar_prerequisito_saida(
             coleta_habilitada=coleta_habilitada,
             entrada_habilitada=entrada_habilitada,
@@ -1447,6 +1669,7 @@ def ler_saida(
             status_norm=status_norm,
             ja_em_rota_ou_saida=False,
             exigir_coleta_antes_da_entrada=exigir_coleta_antes_da_entrada,
+            pacote_integrado_flex=flex_aplicavel(existente),
         )
         if gate:
             return JSONResponse(status_code=422, content=gate)
@@ -1479,8 +1702,10 @@ def ler_saida(
                 )
             )
             try:
-                db.commit()
-                db.refresh(existente)
+                _commit_leitura(existente)
+            except HTTPException:
+                db.rollback()
+                raise
             except Exception:
                 db.rollback()
                 raise HTTPException(500, "Erro ao reatribuir saída.")
@@ -1568,8 +1793,10 @@ def ler_saida(
                     incluiu_sessao = sessao is not None
             if qr_result.get("updated") or incluiu_sessao:
                 try:
-                    db.commit()
-                    db.refresh(existente)
+                    _commit_leitura(existente)
+                except HTTPException:
+                    db.rollback()
+                    raise
                 except Exception:
                     db.rollback()
                     raise HTTPException(500, "Erro ao atualizar QR da saída.")
@@ -1740,7 +1967,7 @@ def ler_saida(
                 },
             )
         status_anterior = existente.status
-        existente.status = status_saida_lida if motoboy_id else "saiu"
+        existente.status = _status_final_leitura()
         existente.entregador_id = entregador_id
         existente.entregador = entregador_nome
         if motoboy_id is not None:
@@ -1760,8 +1987,10 @@ def ler_saida(
             )
         )
         try:
-            db.commit()
-            db.refresh(existente)
+            _commit_leitura(existente)
+        except HTTPException:
+            db.rollback()
+            raise
         except Exception:
             db.rollback()
             raise HTTPException(500, "Erro ao reativar saída encerrada.")
@@ -1771,8 +2000,10 @@ def ler_saida(
     qr_result = apply_qr_payload_if_needed(existente, qr_payload_raw, servico)
     if qr_result.get("updated"):
         try:
-            db.commit()
-            db.refresh(existente)
+            _commit_leitura(existente)
+        except HTTPException:
+            db.rollback()
+            raise
         except Exception:
             db.rollback()
             raise HTTPException(500, "Erro ao atualizar QR da saída.")
@@ -3076,8 +3307,17 @@ def get_saida_detalhe(
         data_venda=obj.data_venda,
         conta_nickname=_conta_nickname_seller(db, obj),
         detail=detail_out,
+        coletora_entrega=_visao_prova_coletora(db, obj, sub_base),
         **_categoria_g_detalhe(db, obj),
     )
+
+
+def _visao_prova_coletora(db: Session, obj: Saida, sub_base: str):
+    from hub_copia import visao_prova_coletora
+    from models import Owner
+
+    owner = db.scalar(select(Owner).where(Owner.sub_base == sub_base))
+    return visao_prova_coletora(db, obj, owner)
 
 
 def _conta_nickname_seller(db: Session, obj: Saida) -> Optional[str]:

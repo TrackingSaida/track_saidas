@@ -335,6 +335,35 @@ _BASE_PRECO_CACHE_TTL_S = 120.0
 _base_preco_cache: Dict[Tuple[str, str], Tuple[float, Decimal, Decimal, Decimal]] = {}
 
 
+def _buscar_base_preco(db: Session, sub_base: str, base: str) -> Optional[BasePreco]:
+    nome = (base or "").strip()
+    precos = db.scalar(
+        select(BasePreco).where(BasePreco.sub_base == sub_base, BasePreco.base == nome)
+    )
+    if precos is None and nome.startswith("#"):
+        try:
+            id_base = int(nome[1:])
+        except ValueError:
+            id_base = None
+        if id_base:
+            precos = db.scalar(
+                select(BasePreco).where(BasePreco.sub_base == sub_base, BasePreco.id_base == id_base)
+            )
+    return precos
+
+
+def _nome_canonico_base(db: Session, sub_base: str, base: str) -> str:
+    """Usa o nome do cadastro. `#id` vira o nome operacional da mesma sub_base."""
+    precos = _buscar_base_preco(db, sub_base, base)
+    if precos is None:
+        raise HTTPException(
+            404,
+            f"Tabela de preços não encontrada para sub_base={sub_base!r} e base={base!r}."
+        )
+    nome = (precos.base or "").strip()
+    return nome or f"Seller {int(precos.id_base)}"
+
+
 def _get_precos_cached(db: Session, sub_base: str, base: str) -> Tuple[Decimal, Decimal, Decimal]:
     """
     Evita SELECT repetido de BasePreco quando o usuário faz vários lotes na mesma base.
@@ -347,9 +376,7 @@ def _get_precos_cached(db: Session, sub_base: str, base: str) -> Tuple[Decimal, 
         _, p_shopee, p_ml, p_avulso = hit
         return p_shopee, p_ml, p_avulso
 
-    precos = db.scalar(
-        select(BasePreco).where(BasePreco.sub_base == sub_base, BasePreco.base == base)
-    )
+    precos = _buscar_base_preco(db, sub_base, base)
     if not precos:
         raise HTTPException(
             404,
@@ -428,6 +455,7 @@ def registrar_coleta_em_lote(
 ):
     # 1) Resolve sub_base + entregador: prioriza payload.entregador_id, senão JWT
     sub_base = _sub_base_from_token_or_422(current_user)
+    payload.base = _nome_canonico_base(db, sub_base, payload.base)
     client_action_id = norm_client_action_id(x_client_action_id)
     first_codigo = (payload.itens[0].codigo if payload.itens else None) or None
     claim, replay = claim_client_action(
@@ -515,6 +543,40 @@ def registrar_coleta_em_lote(
     )
     existing_by_codigo = {str(s.codigo): s for s in existing_rows}
 
+    from hub_ownership import checar_propriedade_bipagem, raise_pacote_indisponivel
+
+    for it in itens_normalizados:
+        bloqueio_hub = checar_propriedade_bipagem(
+            db,
+            sub_base=sub_base,
+            codigo=it.codigo,
+            qr_payload_raw=getattr(it, "qr_payload_raw", None),
+            saida_local=existing_by_codigo.get(it.codigo),
+        )
+        if bloqueio_hub is not None:
+            raise_pacote_indisponivel()
+
+    from hub_copia import STATUS_RECEBIDO_TRANSPORTADORA, garantir_copia_leitura
+
+    for it in itens_normalizados:
+        if it.codigo in existing_by_codigo:
+            continue
+        copiada = garantir_copia_leitura(
+            db,
+            sub_base=sub_base,
+            codigo=it.codigo,
+            saida_local=None,
+            status_inicial=STATUS_RECEBIDO_TRANSPORTADORA,
+            username=getattr(current_user, "username", None),
+            user_id=getattr(current_user, "id", None),
+            qr_payload_raw=getattr(it, "qr_payload_raw", None),
+            base=payload.base,
+        )
+        if copiada is not None:
+            existing_by_codigo[str(copiada.codigo)] = copiada
+            if str(copiada.codigo) != it.codigo:
+                existing_by_codigo[it.codigo] = copiada
+
     items_by_codigo = {it.codigo: it for it in itens_normalizados}
 
     codigos_qr_atualizados: List[str] = []
@@ -549,7 +611,11 @@ def registrar_coleta_em_lote(
 
     base_coleta_key = payload.base.strip().upper()
     for c, s in existing_by_codigo.items():
-        if not aguardando_coleta(s.status):
+        recebido = (s.status or "").strip().upper() == "RECEBIDO_TRANSPORTADORA"
+        if not aguardando_coleta(s.status) and not recebido:
+            continue
+        if recebido:
+            etiquetados_adotar.append(s)
             continue
         if (s.base or "").strip().upper() != base_coleta_key:
             raise HTTPException(
@@ -559,6 +625,9 @@ def registrar_coleta_em_lote(
         etiquetados_adotar.append(s)
 
     etiquetado_codigos = {str(s.codigo) for s in etiquetados_adotar}
+    for c, s in existing_by_codigo.items():
+        if s in etiquetados_adotar:
+            etiquetado_codigos.add(c)
     cancelados = sorted(
         c
         for c, s in existing_by_codigo.items()
@@ -702,10 +771,21 @@ def registrar_coleta_em_lote(
             # Adota ETIQUETADO local (mesmo tenant gerador) ou pedido sincronizado aguardando coleta
             saida_existente = existing_by_codigo.get(codigo)
             sincronizado = saida_existente is not None and aguardando_coleta(saida_existente.status)
+            recebido = saida_existente is not None and (
+                (saida_existente.status or "").strip().upper() == "RECEBIDO_TRANSPORTADORA"
+            )
             if saida_existente is not None and (
-                sincronizado or (saida_existente.status or "").strip().upper() == "ETIQUETADO"
+                sincronizado
+                or recebido
+                or (saida_existente.status or "").strip().upper() == "ETIQUETADO"
             ):
-                status_anterior = "aguardando_coleta" if sincronizado else "ETIQUETADO"
+                status_anterior = (
+                    "aguardando_coleta"
+                    if sincronizado
+                    else "RECEBIDO_TRANSPORTADORA"
+                    if recebido
+                    else "ETIQUETADO"
+                )
                 if sincronizado:
                     serv_key = _normalize_servico(saida_existente.servico)
                     detail = db.scalar(
@@ -1044,6 +1124,8 @@ def lancar_avulso_coleta(
     base = payload.base.strip()
     if not base:
         raise HTTPException(status_code=422, detail="Informe a base para registrar a coleta.")
+    base = _nome_canonico_base(db, sub_base, base)
+    payload.base = base
 
     # PRD-020.1: replay idempotente no sync offline (foto + lançamento).
     client_action_id = norm_client_action_id(x_client_action_id)
@@ -1278,7 +1360,8 @@ def criar_coleta_manual(
     if role not in (0, 1, 2) and payload.data != hoje_operacao():
         raise HTTPException(403, "O usuário pode lançar coleta somente no dia atual.")
 
-    base_norm = payload.base.strip()
+    base_norm = _nome_canonico_base(db, sub_base, payload.base.strip())
+    payload.base = base_norm
     # Impedir duplicata: um único lançamento manual por (data, base) na mesma sub_base
     dt_day = datetime.datetime.combine(payload.data, datetime.time.min)
     dt_next = dt_day + timedelta(days=1)

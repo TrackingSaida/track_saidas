@@ -5,7 +5,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -22,9 +22,11 @@ from coleta_a_coletar_service import (
     resumo_a_coletar,
 )
 from coleta_agenda_pure import omitir_base_situacao_dia
+from coleta_client_action_service import claim_client_action, completar_client_action
 from coleta_operacional_service import (
     atualizar_status_execucao,
     combinar_modo_execucao,
+    deve_reabrir_participacao_finalizada,
     encerrar_coletas_dias_anteriores,
     exige_confirmacao_ajudar,
     exigir_dia_programado,
@@ -38,9 +40,13 @@ from coleta_operacional_service import (
     obter_owner,
     participante_sem_lancamento,
     participantes_modo_owner,
+    quantidade_manual_deve_somar,
+    nome_operacional_base,
     resolver_base,
     resolver_executor,
+    status_participante_apos_leitura,
 )
+from entrega_audit_log import norm_client_action_id
 from db import get_db
 from pacote_g_categorias import garantir_categoria_padrao, normalizar_g_categorias
 from models import (
@@ -397,7 +403,7 @@ def _sincronizar_coleta_legada(db: Session, participante: ColetaExecucaoParticip
     if not coleta:
         coleta = Coleta(
             sub_base=participante.sub_base,
-            base=base.base,
+            base=nome_operacional_base(base),
             username_entregador=participante.username,
             origem="manual",
             timestamp=datetime.combine(execucao.data_operacao, time.min),
@@ -433,7 +439,7 @@ def _criar_coleta_ajuste(
     db.add(
         Coleta(
             sub_base=participante.sub_base,
-            base=base.base,
+            base=nome_operacional_base(base),
             username_entregador=participante.username,
             origem="ajuste",
             timestamp=datetime.now(),
@@ -750,7 +756,7 @@ def iniciar_coleta(
         _garantir_nao_fechado(
             db,
             sub_base=sub_base,
-            base_nome=base.base,
+            base_nome=nome_operacional_base(base),
             data_operacao=data_operacao,
             motoboy_id=motoboy_id,
         )
@@ -832,7 +838,10 @@ def iniciar_coleta(
         )
         db.add(participante)
     elif getattr(participante, "status", "finalizado") != "em_coleta":
-        if retroativo:
+        if deve_reabrir_participacao_finalizada(
+            status_execucao=getattr(execucao, "status", None),
+            retroativo=retroativo,
+        ):
             participante.status = "em_coleta"
             participante.atualizado_em = datetime.now()
             participante.atualizado_por_user_id = current_user.id
@@ -849,8 +858,23 @@ def finalizar_coleta(
     id_execucao: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    x_client_action_id: Optional[str] = Header(None, alias="X-Client-Action-Id"),
 ):
     sub_base = _sub_base(db, current_user)
+    client_action_id = norm_client_action_id(x_client_action_id)
+
+    def _guardar_replay_finalizar(saida: ExecucaoOut) -> ExecucaoOut:
+        if client_action_id:
+            completar_client_action(
+                db,
+                sub_base=sub_base,
+                client_action_id=client_action_id,
+                resultado=saida.model_dump(mode="json"),
+                id_execucao=saida.id_execucao,
+            )
+        db.commit()
+        return saida
+
     execucao = db.scalar(
         select(ColetaExecucao).where(
             ColetaExecucao.id_execucao == id_execucao,
@@ -863,33 +887,61 @@ def finalizar_coleta(
     if not participante and not _admin(current_user):
         raise HTTPException(403, "Você não participa desta coleta.")
 
-    # PRD-020: replay idempotente se já finalizado (offline/sync).
-    if participante and getattr(participante, "status", None) == "finalizado":
-        return _serializar_execucao(execucao, current_user, execucao.participantes)
-    if (
+    ja_finalizado = bool(
+        participante and getattr(participante, "status", None) == "finalizado"
+    ) or bool(
         not participante
         and _admin(current_user)
         and getattr(execucao, "status", None) in ("coletado", "sem_volume")
         and all(getattr(p, "status", None) == "finalizado" for p in execucao.participantes)
-    ):
-        return _serializar_execucao(execucao, current_user, execucao.participantes)
+    )
+    if not ja_finalizado:
+        if participante:
+            if _quantidade_total(participante) == 0 and not participante.sem_volume:
+                raise HTTPException(422, "Registre ao menos um pacote/quantidade ou informe coleta sem volume.")
+        elif _admin(current_user):
+            for item in execucao.participantes:
+                if _quantidade_total(item) == 0 and not item.sem_volume:
+                    raise HTTPException(422, f"{item.username} ainda não informou volume.")
+
+    # Claim depois da validação: replay da mesma ação não encerra uma sessão reaberta.
+    if client_action_id:
+        claim, replay = claim_client_action(
+            db,
+            sub_base=sub_base,
+            client_action_id=client_action_id,
+            codigo=f"finalizar:{id_execucao}",
+        )
+        if claim == "replay" and replay is not None:
+            return ExecucaoOut.model_validate(replay)
+        if claim == "in_progress":
+            raise HTTPException(
+                409,
+                detail={
+                    "code": "COLETA_FINALIZAR_EM_ANDAMENTO",
+                    "message": "Esta finalização ainda está sendo processada. Aguarde e tente de novo.",
+                },
+            )
+
+    # PRD-020: replay idempotente se já finalizado (offline/sync) e a ação ainda não foi gravada.
+    if ja_finalizado:
+        return _guardar_replay_finalizar(
+            _serializar_execucao(execucao, current_user, execucao.participantes)
+        )
 
     if participante:
-        if _quantidade_total(participante) == 0 and not participante.sem_volume:
-            raise HTTPException(422, "Registre ao menos um pacote/quantidade ou informe coleta sem volume.")
         participante.status = "finalizado"
         participante.versao += 1
         participante.atualizado_em = datetime.now()
         participante.atualizado_por_user_id = current_user.id
     elif _admin(current_user):
         for item in execucao.participantes:
-            if _quantidade_total(item) == 0 and not item.sem_volume:
-                raise HTTPException(422, f"{item.username} ainda não informou volume.")
             item.status = "finalizado"
     atualizar_status_execucao(execucao)
-    db.commit()
-    db.refresh(execucao)
-    return _serializar_execucao(execucao, current_user, execucao.participantes)
+    db.flush()
+    return _guardar_replay_finalizar(
+        _serializar_execucao(execucao, current_user, execucao.participantes)
+    )
 
 
 @router.delete("/execucoes/{id_execucao}/participacao", status_code=204)
@@ -938,7 +990,7 @@ def _criar_coleta_manual_delta(
     ts = datetime.combine(execucao.data_operacao, agora.time().replace(microsecond=0))
     coleta = Coleta(
         sub_base=participante.sub_base,
-        base=base.base,
+        base=nome_operacional_base(base),
         username_entregador=participante.username,
         origem="manual",
         timestamp=ts,
@@ -992,7 +1044,7 @@ def lancar_manual(
     _garantir_nao_fechado(
         db,
         sub_base=sub_base,
-        base_nome=base.base,
+        base_nome=nome_operacional_base(base),
         data_operacao=data_operacao,
         motoboy_id=motoboy_id,
     )
@@ -1007,7 +1059,7 @@ def lancar_manual(
         exigir_pode_marcar_sem_volume(
             db,
             execucao=execucao,
-            base_nome=base.base,
+            base_nome=nome_operacional_base(base),
             sub_base=sub_base,
             data_operacao=data_operacao,
         )
@@ -1017,7 +1069,12 @@ def lancar_manual(
             ColetaExecucaoParticipante.user_id == executor.id,
         )
     )
-    if body.acrescentar:
+    somar_quantidade = quantidade_manual_deve_somar(
+        status_participante=getattr(existente, "status", None) if existente else None,
+        quantidade_atual=_quantidade_total(existente) if existente else 0,
+        acrescentar=bool(body.acrescentar),
+    )
+    if somar_quantidade:
         if body.sem_volume:
             raise HTTPException(422, "Acréscimo não pode usar sem_volume.")
         delta_s = int(body.shopee or 0)
@@ -1046,7 +1103,10 @@ def lancar_manual(
         participante.g_categorias = _somar_g_categorias(getattr(participante, "g_categorias", None), g_mapa)
         participante.sem_volume = False
         participante.client_request_id = body.client_request_id
-        participante.status = "finalizado"
+        participante.status = status_participante_apos_leitura(
+            status_execucao=getattr(execucao, "status", None),
+            status_participante=getattr(existente, "status", None) if existente else None,
+        )
         participante.versao = int(participante.versao or 1) + 1
         participante.atualizado_em = datetime.now()
         participante.atualizado_por_user_id = current_user.id
@@ -1129,7 +1189,7 @@ def editar_participante(
     _garantir_nao_fechado(
         db,
         sub_base=sub_base,
-        base_nome=execucao.base_ref.base,
+        base_nome=nome_operacional_base(execucao.base_ref),
         data_operacao=execucao.data_operacao,
         motoboy_id=participante.motoboy_id,
     )
@@ -1140,7 +1200,7 @@ def editar_participante(
         exigir_pode_marcar_sem_volume(
             db,
             execucao=execucao,
-            base_nome=execucao.base_ref.base,
+            base_nome=nome_operacional_base(execucao.base_ref),
             sub_base=sub_base,
             data_operacao=execucao.data_operacao,
         )
@@ -1196,7 +1256,7 @@ def corrigir_quantidades_participante(
     _garantir_nao_fechado(
         db,
         sub_base=sub_base,
-        base_nome=execucao.base_ref.base,
+        base_nome=nome_operacional_base(execucao.base_ref),
         data_operacao=execucao.data_operacao,
         motoboy_id=participante.motoboy_id,
     )
@@ -1269,7 +1329,7 @@ def corrigir_quantidades_participante(
     db.commit()
     return CorrigirQuantidadesOut(
         id_participante=participante.id_participante,
-        base=base.base,
+        base=nome_operacional_base(base),
         data_operacao=execucao.data_operacao,
         modo=execucao.modo,
         tipo_ajuste=tipo_ajuste,

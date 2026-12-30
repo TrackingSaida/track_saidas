@@ -31,7 +31,7 @@ ML_TEST_USER_URL = "https://api.mercadolibre.com/users/test_user"
 # usamos buffer curto para evitar expirar durante uma requisição).
 ML_TOKEN_REFRESH_BUFFER_SECONDS = int(os.getenv("ML_TOKEN_REFRESH_BUFFER_SECONDS", "300"))
 
-_refresh_locks: dict[tuple[int, str], threading.Lock] = {}
+_refresh_locks: dict[int, threading.Lock] = {}
 _refresh_locks_guard = threading.Lock()
 
 
@@ -39,8 +39,9 @@ def _utcnow() -> datetime:
     return datetime.utcnow()
 
 
-def _get_refresh_lock(user_id_ml: int, sub_base: str) -> threading.Lock:
-    key = (user_id_ml, (sub_base or "").strip())
+def _get_refresh_lock(user_id_ml: int, sub_base: str = "") -> threading.Lock:
+    # A mesma loja pode estar em mais de um owner; o refresh do ML é único.
+    key = int(user_id_ml)
     with _refresh_locks_guard:
         if key not in _refresh_locks:
             _refresh_locks[key] = threading.Lock()
@@ -98,16 +99,16 @@ def invalidate_ml_conexao(db: Session, conexao: MLConexao, *, reason: str = "") 
 
 
 def _resolve_conexao(db: Session, user_id_ml: int, sub_base: str) -> Optional[MLConexao]:
+    """Só devolve conexão da própria sub_base. Token de outro owner nunca entra."""
     normalized_sub_base = (sub_base or "").strip() or None
-    query = db.query(MLConexao).filter(MLConexao.user_id_ml == user_id_ml)
-    if normalized_sub_base is not None:
-        query = query.filter(MLConexao.sub_base == normalized_sub_base)
-    conexao = query.order_by(MLConexao.criado_em.desc()).first()
-    if conexao:
-        return conexao
+    if not normalized_sub_base:
+        return None
     return (
         db.query(MLConexao)
-        .filter(MLConexao.user_id_ml == user_id_ml)
+        .filter(
+            MLConexao.user_id_ml == user_id_ml,
+            MLConexao.sub_base == normalized_sub_base,
+        )
         .order_by(MLConexao.criado_em.desc())
         .first()
     )
@@ -177,7 +178,7 @@ def refresh_ml_int_token(
     if not force and not ml_token_precisa_renovar(conexao):
         return conexao
 
-    lock = _get_refresh_lock(conexao.user_id_ml, conexao.sub_base or "")
+    lock = _get_refresh_lock(conexao.user_id_ml)
     with lock:
         db.refresh(conexao)
         if not force and not ml_token_precisa_renovar(conexao):
@@ -239,6 +240,46 @@ def refresh_ml_int_token(
         conexao.refresh_token = new_refresh
         conexao.expires_at = _utcnow() + timedelta(seconds=payload.get("expires_in", 21600))
         conexao.atualizado_em = _utcnow()
+        # A mesma loja pode estar em outro owner; o refresh do ML é único por usuário do app.
+        outras = (
+            db.query(MLConexao)
+            .filter(MLConexao.user_id_ml == conexao.user_id_ml, MLConexao.id != conexao.id)
+            .all()
+        )
+        for outra in outras:
+            outra.access_token = conexao.access_token
+            outra.refresh_token = conexao.refresh_token
+            outra.expires_at = conexao.expires_at
+            outra.atualizado_em = conexao.atualizado_em
+        try:
+            from hub_accounts_service import (
+                credencial_ml_da_conta,
+                lock_refresh_conta,
+                sincronizar_tokens_ml_legado,
+                upsert_oauth_credential,
+            )
+            from hub_flags import hub_accounts_enabled
+
+            if hub_accounts_enabled():
+                dados = credencial_ml_da_conta(db, conexao.user_id_ml)
+                if dados:
+                    lock_refresh_conta(db, int(dados["account"].id))
+                    upsert_oauth_credential(
+                        db,
+                        account_id=int(dados["account"].id),
+                        access_token=conexao.access_token,
+                        refresh_token=conexao.refresh_token,
+                        expires_at=conexao.expires_at,
+                    )
+                    sincronizar_tokens_ml_legado(
+                        db,
+                        user_id_ml=conexao.user_id_ml,
+                        access_token=conexao.access_token,
+                        refresh_token=conexao.refresh_token,
+                        expires_at=conexao.expires_at,
+                    )
+        except Exception:
+            logger.warning("refresh_ml_int_token: falha ao espelhar token no Hub user_id_ml=%s", conexao.user_id_ml)
         db.commit()
         db.refresh(conexao)
         logger.info(
@@ -250,24 +291,138 @@ def refresh_ml_int_token(
         return conexao
 
 
+def _hub_credencial_precisa_renovar(expires_at: Optional[datetime], refresh_token: Optional[str]) -> bool:
+    if not (refresh_token or "").strip():
+        return False
+    if not expires_at:
+        return True
+    threshold = _utcnow() + timedelta(seconds=ML_TOKEN_REFRESH_BUFFER_SECONDS)
+    return expires_at <= threshold
+
+
+def _tenant_associado_hub(db: Session, account_id: int, sub_base: str) -> bool:
+    from hub_accounts_service import links_ativos_da_conta
+
+    sub = (sub_base or "").strip()
+    if not sub:
+        return False
+    return any((l.sub_base or "") == sub for l in links_ativos_da_conta(db, account_id))
+
+
+def refresh_ml_hub_credential(
+    db: Session,
+    user_id_ml: int,
+    sub_base: str,
+    *,
+    force: bool = False,
+) -> Optional[str]:
+    """Renova a credencial central da conta, sem ler token de outro tenant."""
+    from hub_accounts_service import (
+        credencial_ml_da_conta,
+        lock_refresh_conta,
+        sincronizar_tokens_ml_legado,
+        upsert_oauth_credential,
+    )
+
+    dados = credencial_ml_da_conta(db, user_id_ml)
+    if not dados or not _tenant_associado_hub(db, int(dados["account"].id), sub_base):
+        return None
+    lock_refresh_conta(db, int(dados["account"].id))
+    dados = credencial_ml_da_conta(db, user_id_ml)
+    if not dados:
+        return None
+    refresh_token = (dados.get("refresh_token") or "").strip()
+    access_token = (dados.get("access_token") or "").strip()
+    if not force and access_token and not _hub_credencial_precisa_renovar(dados.get("expires_at"), refresh_token):
+        return access_token
+    if not refresh_token:
+        logger.warning("refresh_ml_hub_credential: sem refresh_token user_id_ml=%s", user_id_ml)
+        return None
+
+    client_id, client_secret, _ = _get_config()
+    try:
+        resp = requests.post(
+            ML_TOKEN_URL,
+            data={
+                "grant_type": "refresh_token",
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "refresh_token": refresh_token,
+            },
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            timeout=30,
+        )
+    except requests.RequestException as e:
+        logger.warning("refresh_ml_hub_credential: request falhou user_id_ml=%s: %s", user_id_ml, e)
+        return None
+    if resp.status_code != 200:
+        logger.warning(
+            "refresh_ml_hub_credential: ML retornou %s user_id_ml=%s body=%s",
+            resp.status_code,
+            user_id_ml,
+            (resp.text or "")[:300],
+        )
+        return None
+    payload = resp.json()
+    new_refresh = payload.get("refresh_token")
+    new_access = payload.get("access_token")
+    if not new_access or not new_refresh:
+        logger.warning("refresh_ml_hub_credential: resposta incompleta user_id_ml=%s", user_id_ml)
+        return None
+    expires_at = _utcnow() + timedelta(seconds=payload.get("expires_in", 21600))
+    upsert_oauth_credential(
+        db,
+        account_id=int(dados["account"].id),
+        access_token=new_access,
+        refresh_token=new_refresh,
+        expires_at=expires_at,
+    )
+    sincronizar_tokens_ml_legado(
+        db,
+        user_id_ml=user_id_ml,
+        access_token=new_access,
+        refresh_token=new_refresh,
+        expires_at=expires_at,
+    )
+    db.commit()
+    return new_access
+
+
 def get_valid_access_token(db: Session, user_id_ml: int, sub_base: str) -> str:
     """
     Retorna um access_token válido para a conexão do seller.
     Renova somente quando expirado (ou dentro do buffer configurado).
     """
     conexao = _resolve_conexao(db, user_id_ml, sub_base)
-    if not conexao:
-        raise LookupError(f"Conexão ML não encontrada para user_id_ml={user_id_ml} sub_base={sub_base!r}")
+    if conexao:
+        if not ml_token_precisa_renovar(conexao):
+            return conexao.access_token
+        refreshed = refresh_ml_int_token(db, conexao)
+        if not refreshed:
+            if ml_conexao_status(conexao) == "requer_reautorizacao":
+                raise RuntimeError("Conexão ML requer nova autorização do seller.")
+            raise RuntimeError("Não foi possível renovar o token ML.")
+        return refreshed.access_token
 
-    if not ml_token_precisa_renovar(conexao):
-        return conexao.access_token
+    from hub_accounts_service import credencial_ml_da_conta
+    from hub_flags import hub_accounts_enabled
 
-    refreshed = refresh_ml_int_token(db, conexao)
-    if not refreshed:
-        if ml_conexao_status(conexao) == "requer_reautorizacao":
+    if hub_accounts_enabled():
+        dados = credencial_ml_da_conta(db, user_id_ml)
+        if dados and _tenant_associado_hub(db, int(dados["account"].id), sub_base):
+            token = (dados.get("access_token") or "").strip()
+            refresh_token = (dados.get("refresh_token") or "").strip()
+            expirado = (not dados.get("expires_at")) or (
+                dados.get("expires_at") <= _utcnow() + timedelta(seconds=ML_TOKEN_REFRESH_BUFFER_SECONDS)
+            )
+            if token and not expirado:
+                return token
+            if refresh_token:
+                renovado = refresh_ml_hub_credential(db, user_id_ml, sub_base)
+                if renovado:
+                    return renovado
             raise RuntimeError("Conexão ML requer nova autorização do seller.")
-        raise RuntimeError("Não foi possível renovar o token ML.")
-    return refreshed.access_token
+    raise LookupError(f"Conexão ML não encontrada para user_id_ml={user_id_ml} sub_base={sub_base!r}")
 
 
 def _ml_api_request(
@@ -284,14 +439,19 @@ def _ml_api_request(
         return resp
 
     conexao = _resolve_conexao(db, user_id_ml, sub_base or "")
-    if not conexao:
-        return resp
+    if conexao:
+        refreshed = refresh_ml_int_token(db, conexao, force=True)
+        if not refreshed:
+            return resp
+        return request_fn(refreshed.access_token)
 
-    refreshed = refresh_ml_int_token(db, conexao, force=True)
-    if not refreshed:
-        return resp
+    from hub_flags import hub_accounts_enabled
 
-    return request_fn(refreshed.access_token)
+    if hub_accounts_enabled() and (sub_base or "").strip():
+        renovado = refresh_ml_hub_credential(db, user_id_ml, sub_base or "", force=True)
+        if renovado:
+            return request_fn(renovado)
+    return resp
 
 
 def fetch_orders_search(
@@ -757,12 +917,12 @@ def sync_envios_sub_base(
     max_pedidos: int = 300,
 ) -> dict[str, Any]:
     """
-    Importa envios Flex prontos para coleta dos sellers ML vinculados da sub_base:
+    Importa envios Flex prontos para coleta das contas ML autenticadas da sub_base:
     cria Saida (aguardando_coleta) + SaidaDetail (destinatário/coordenada) e completa
-    dados ML faltantes de saídas já registradas. Conta sem vínculo com seller é pulada.
-    Com cobertura de CEP configurada na sub_base, envio novo fora da área é rejeitado
-    (não importado) e listado em "fora_cobertura"; sem cobertura configurada, importa tudo.
-    Usado pelo POST /ml-int/sync-envios e pelo cron interno.
+    dados ML faltantes de saídas já registradas. Sem vínculo manual, o cadastro mínimo
+    nasce do user_id_ml. Com cobertura de CEP configurada na sub_base, envio novo fora
+    da área é rejeitado (não importado) e listado em "fora_cobertura"; sem cobertura
+    configurada, importa tudo. Usado pelo POST /ml-int/sync-envios e pelo cron interno.
     """
     from cobertura_cep_service import cep_coberto, list_prefixos_ativos
     from models import BasePreco, Saida, SaidaDetail, SaidaHistorico
@@ -774,6 +934,30 @@ def sync_envios_sub_base(
     if user_id_ml is not None:
         q = q.filter(MLConexao.user_id_ml == user_id_ml)
     conexoes = q.order_by(MLConexao.criado_em.desc(), MLConexao.id.desc()).all()
+    try:
+        from types import SimpleNamespace
+        from hub_accounts_service import contas_ml_da_sub_base
+        from hub_flags import hub_accounts_enabled
+
+        if hub_accounts_enabled():
+            ids = {c.user_id_ml for c in conexoes}
+            extras = []
+            for item in contas_ml_da_sub_base(db, sub_base):
+                if user_id_ml is not None and int(item["user_id_ml"]) != int(user_id_ml):
+                    continue
+                if item["user_id_ml"] in ids:
+                    continue
+                extras.append(
+                    SimpleNamespace(
+                        user_id_ml=item["user_id_ml"],
+                        user_nickname_ml=item.get("nickname"),
+                        id_base=item.get("id_base"),
+                        sub_base=sub_base,
+                    )
+                )
+            conexoes = list(conexoes) + extras
+    except Exception:
+        logger.warning("sync_envios_sub_base: falha ao listar contas do Hub sub_base=%s", sub_base)
 
     vistos: set[int] = set()
     sellers: list[dict[str, Any]] = []
@@ -797,6 +981,8 @@ def sync_envios_sub_base(
         }
         sellers.append(seller)
 
+        from seller_minimo_service import garantir_seller_minimo, nome_exibicao_seller
+
         base_row = None
         if conexao.id_base is not None:
             base_row = db.scalar(
@@ -805,10 +991,27 @@ def sync_envios_sub_base(
                     BasePreco.sub_base == sub_base,
                 )
             )
-        if base_row is None or not (base_row.base or "").strip():
-            seller["motivo"] = "sem_vinculo"
-            continue
-        base_nome = base_row.base.strip()
+        if base_row is None:
+            try:
+                base_row = garantir_seller_minimo(
+                    db,
+                    sub_base,
+                    canal="ml",
+                    canal_id=int(conexao.user_id_ml),
+                    nickname=conexao.user_nickname_ml,
+                )
+                conexao.id_base = int(base_row.id_base)
+                seller["id_base"] = int(base_row.id_base)
+                db.flush()
+            except Exception:
+                seller["motivo"] = "sem_vinculo"
+                continue
+        base_nome = nome_exibicao_seller(
+            base_row,
+            nickname=conexao.user_nickname_ml,
+            canal="ml",
+            canal_id=int(conexao.user_id_ml),
+        )
         seller["base_nome"] = base_nome
 
         try:
@@ -850,9 +1053,53 @@ def sync_envios_sub_base(
                         with db.begin_nested():
                             if _completar_saida_existente(db, existente, envio, detail_fields):
                                 seller["atualizados"] += 1
+                            db.flush()
+                            from hub_distribution import registrar_envio_ml_no_hub
+                            from hub_flags import hub_distribution_enabled, hub_sync_enabled
+
+                            if hub_sync_enabled():
+                                hub_row = registrar_envio_ml_no_hub(
+                                    db, user_id_ml=conexao.user_id_ml, envio=envio, user_id=user_id,
+                                )
+                                if hub_row is not None:
+                                    dono = (hub_row.owner_sub_base or "").strip()
+                                    if hub_distribution_enabled():
+                                        if dono == sub_base:
+                                            existente.hub_shipment_id = hub_row.id
+                                            if not hub_row.id_saida:
+                                                hub_row.id_saida = existente.id_saida
+                                    else:
+                                        existente.hub_shipment_id = hub_row.id
+                                        if not hub_row.id_saida:
+                                            hub_row.id_saida = existente.id_saida
+                                        hub_row.owner_sub_base = sub_base
+                                        hub_row.distribution_status = "distributed"
                     except Exception as e:
                         seller["erros"].append({"shipment_id": sid, "erro": str(e)[:200]})
                     continue
+                hub_row = None
+                try:
+                    from hub_distribution import registrar_envio_ml_no_hub
+                    from hub_flags import hub_distribution_enabled, hub_sync_enabled
+
+                    if hub_sync_enabled():
+                        hub_row = registrar_envio_ml_no_hub(
+                            db, user_id_ml=conexao.user_id_ml, envio=envio, user_id=user_id,
+                        )
+                        if hub_distribution_enabled():
+                            if hub_row is None or hub_row.owner_sub_base != sub_base:
+                                if hub_row is not None and hub_row.distribution_status != "distributed":
+                                    seller.setdefault("aguardando_distribuicao", []).append(sid)
+                                continue
+                            if hub_row.id_saida:
+                                seller["criados"] += 1
+                                continue
+                except Exception as e:
+                    seller["erros"].append({"shipment_id": sid, "erro": f"hub: {str(e)[:180]}"})
+                    from hub_flags import hub_distribution_enabled as _hub_dist
+
+                    if _hub_dist():
+                        continue
                 if not cep_coberto((envio.get("destinatario") or {}).get("cep"), prefixos_cobertura):
                     seller["fora_cobertura"].append(envio_fora_cobertura_resumo(envio))
                     continue
@@ -869,9 +1116,14 @@ def sync_envios_sub_base(
                             ml_pack_id=envio.get("pack_id"),
                             data_venda=data_venda_local(envio.get("data_venda")),
                             base=base_nome,
+                            hub_shipment_id=getattr(hub_row, "id", None),
                         )
                         db.add(nova)
                         db.flush()
+                        if hub_row is not None:
+                            hub_row.id_saida = nova.id_saida
+                            hub_row.owner_sub_base = sub_base
+                            hub_row.distribution_status = "distributed"
                         db.add(
                             SaidaDetail(
                                 id_saida=nova.id_saida,
@@ -917,24 +1169,49 @@ def sync_envios_todas_sub_bases(
     dias: int = 7,
     max_runtime_seconds: int = 240,
 ) -> dict[str, Any]:
-    """Cron: sincroniza todas as sub_bases com conta ML vinculada a seller, com orçamento de tempo."""
+    """Cron: sincroniza todas as sub_bases com conta ML autenticada, com orçamento de tempo."""
     import time
 
     inicio = time.monotonic()
     sub_bases = [
         sb
         for (sb,) in db.query(MLConexao.sub_base)
-        .filter(MLConexao.id_base.isnot(None))
+        .filter(MLConexao.sub_base.isnot(None))
         .distinct()
         .order_by(MLConexao.sub_base)
         .all()
         if (sb or "").strip()
     ]
+    try:
+        from hub_flags import hub_accounts_enabled
+        from hub_models import IntegrationCommercialLink
+
+        if hub_accounts_enabled():
+            extras = [
+                sb
+                for (sb,) in db.query(IntegrationCommercialLink.sub_base)
+                .filter(
+                    IntegrationCommercialLink.status == "ativo",
+                    IntegrationCommercialLink.id_base.isnot(None),
+                )
+                .distinct()
+                .all()
+                if (sb or "").strip()
+            ]
+            sub_bases = sorted(set(sub_bases) | set(extras))
+    except Exception:
+        logger.warning("sync_envios_todas_sub_bases: falha ao incluir associações do Hub")
     resultados: list[dict[str, Any]] = []
     pendentes_tempo: list[str] = []
+    from clientes_modo import owner_trabalha_com_sellers
+    from models import Owner
+
     for sb in sub_bases:
         if time.monotonic() - inicio > max_runtime_seconds:
             pendentes_tempo.append(sb)
+            continue
+        owner = db.scalar(select(Owner).where(Owner.sub_base == sb))
+        if not owner_trabalha_com_sellers(owner):
             continue
         try:
             resultados.append(sync_envios_sub_base(db, sb, dias=dias))

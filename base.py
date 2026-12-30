@@ -19,6 +19,7 @@ from models import (  # classe do models.py com __tablename__ = "base"
     ColetaLeituraRemocao,
     MLConexao,
     MotoboySubBase,
+    Owner,
     Saida,
     User,
 )
@@ -88,10 +89,10 @@ def _propagar_nome_base(db: Session, sub_base: str, nome_antigo: str, nome_novo:
 # Schemas
 # =========================
 class BaseCreate(BaseModel):
-    base: str = Field(min_length=1)
-    shopee: float = Field(ge=0)
-    ml: float = Field(ge=0)
-    avulso: float = Field(ge=0)
+    base: Optional[str] = None
+    shopee: float = Field(default=0, ge=0)
+    ml: float = Field(default=0, ge=0)
+    avulso: float = Field(default=0, ge=0)
     # novo: toggle opcional; se não vier, usamos False (segue server_default)
     ativo: Optional[bool] = None
     dias_coleta: List[int] = Field(default_factory=lambda: [1, 2, 3, 4, 5, 6])
@@ -343,25 +344,25 @@ def criar_precos_base(
     current_user: User = Depends(get_current_user),
 ):
     sub_base_user = _resolve_user_sub_base(db, current_user)
+    from clientes_modo import owner_trabalha_com_sellers
 
-    # Normaliza nome (trim)
-    nome = (payload.base or "").strip()
-    if not nome:
+    owner = db.scalar(select(Owner).where(Owner.sub_base == sub_base_user).limit(1))
+    nome = (payload.base or "").strip() or None
+    if not nome and not owner_trabalha_com_sellers(owner):
         raise HTTPException(status_code=400, detail="O campo 'base' não pode ficar vazio.")
 
-    # Verificar duplicidade: mesma base dentro da mesma sub_base
-    dup = db.scalars(
-        select(BasePreco).where(
-            BasePreco.sub_base == sub_base_user,
-            BasePreco.base == nome
-        )
-    ).first()
-
-    if dup:
-        raise HTTPException(
-            status_code=409,
-            detail="Já existe um registro de preços para essa 'base' nesta sub_base."
-        )
+    if nome:
+        dup = db.scalars(
+            select(BasePreco).where(
+                BasePreco.sub_base == sub_base_user,
+                BasePreco.base == nome
+            )
+        ).first()
+        if dup:
+            raise HTTPException(
+                status_code=409,
+                detail="Já existe um registro de preços para essa 'base' nesta sub_base."
+            )
 
     # Criar objeto se não houver duplicidade
     obj = BasePreco(
@@ -378,6 +379,9 @@ def criar_precos_base(
     )
 
     db.add(obj)
+    db.flush()
+    if not (obj.base or "").strip():
+        obj.base = f"Seller {int(obj.id_base)}"
     db.commit()
     db.refresh(obj)
 
@@ -501,10 +505,13 @@ def patch_base(
     # Renomear "base" (opcional). O nome também vive nas coletas e nos fechamentos.
     if body.base is not None:
         new_base = (body.base or "").strip()
-        if not new_base:
+        from clientes_modo import owner_trabalha_com_sellers
+
+        owner = db.scalar(select(Owner).where(Owner.sub_base == sub_base_user).limit(1))
+        if not new_base and not owner_trabalha_com_sellers(owner):
             raise HTTPException(status_code=400, detail="O campo 'base' não pode ficar vazio.")
         old_base = (obj.base or "").strip()
-        if new_base != old_base:
+        if new_base and new_base != old_base:
             dup = db.scalars(
                 select(BasePreco).where(
                     BasePreco.sub_base == sub_base_user,
@@ -520,6 +527,8 @@ def patch_base(
             _bloquear_se_fechamento_coincide(db, sub_base_user, old_base, new_base)
             obj.base = new_base
             _propagar_nome_base(db, sub_base_user, old_base, new_base)
+        elif not new_base:
+            obj.base = f"Seller {int(obj.id_base)}"
 
     # Atualizações parciais de preço
     if body.shopee is not None:

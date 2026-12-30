@@ -14,7 +14,7 @@ from db import get_db
 from auth import _coerce_role_int, bump_motoboys_claims_version_for_sub_base, get_current_user
 from aniversario_greeting import hoje_sao_paulo
 from fechamento_base_ciclo_pure import aplicar_chave_pix
-from models import Owner, User, OwnerCobrancaItem, BaseSellerDados
+from models import BasePreco, Owner, User, OwnerCobrancaItem, BaseSellerDados
 from etiqueta_identidade_service import resolver_logo_owner, resolver_nome_exibicao
 from upload_storage_utils import B2_BUCKET_NAME, get_s3_client_optional, purge_b2_keys
 
@@ -58,6 +58,7 @@ class OwnerUpdate(BaseModel):
     teste: Optional[bool] = None
     modo_operacao: Optional[str] = None
     tipo_owner: Optional[str] = None
+    clientes_modo: Optional[str] = None
     devolucao_sub_base_habilitada: Optional[bool] = None
     entrada_obrigatoria_habilitada: Optional[bool] = None
     conferencia_saida_habilitada: Optional[bool] = None
@@ -83,6 +84,7 @@ class OwnerOut(BaseModel):
     teste: bool
     modo_operacao: Optional[str] = None
     tipo_owner: Optional[str] = None
+    clientes_modo: Optional[str] = None
     devolucao_sub_base_habilitada: bool = False
     entrada_obrigatoria_habilitada: bool = False
     conferencia_saida_habilitada: bool = False
@@ -143,6 +145,7 @@ def _owner_to_out(owner: Owner) -> OwnerOut:
         teste=bool(owner.teste),
         modo_operacao=owner.modo_operacao,
         tipo_owner=getattr(owner, "tipo_owner", None),
+        clientes_modo=__import__("clientes_modo").clientes_modo_do_owner(owner),
         devolucao_sub_base_habilitada=bool(getattr(owner, "devolucao_sub_base_habilitada", False)),
         entrada_obrigatoria_habilitada=bool(getattr(owner, "entrada_obrigatoria_habilitada", False)),
         conferencia_saida_habilitada=bool(getattr(owner, "conferencia_saida_habilitada", False)),
@@ -393,6 +396,7 @@ def create_owner(
         teste=bool(body.teste) if body.teste is not None else False,
         modo_operacao=modo_operacao,
         tipo_owner=tipo_owner,
+        clientes_modo="sellers" if tipo_owner == "base" else "bases",
         criado_em=hoje_sao_paulo(),
     )
     db.add(obj)
@@ -503,6 +507,14 @@ def update_owner(
 
     if body.tipo_owner is not None:
         owner.tipo_owner = _normalize_tipo_owner(body.tipo_owner)
+        from clientes_modo import aplicar_clientes_modo
+
+        aplicar_clientes_modo(owner, getattr(owner, "clientes_modo", None))
+
+    if body.clientes_modo is not None:
+        from clientes_modo import aplicar_clientes_modo
+
+        aplicar_clientes_modo(owner, body.clientes_modo)
 
     if body.devolucao_sub_base_habilitada is not None:
         owner.devolucao_sub_base_habilitada = bool(body.devolucao_sub_base_habilitada)
@@ -568,12 +580,33 @@ def get_seller_dados(
 ):
     if current_user.role not in (0, 1):
         raise HTTPException(403, "Acesso negado.")
+    owner = db.get(Owner, id_owner)
+    if not owner:
+        raise HTTPException(404, "Owner não encontrado.")
+    if current_user.role == 1 and (owner.sub_base or "").strip() != (getattr(current_user, "sub_base", None) or "").strip():
+        raise HTTPException(404, "Dados de seller não encontrados para este owner.")
+    if base_id is None:
+        if current_user.role != 0:
+            raise HTTPException(422, "Informe o seller.")
+        seller = db.scalar(select(BaseSellerDados).where(BaseSellerDados.owner_id == id_owner).limit(1))
+        if not seller:
+            raise HTTPException(404, "Dados de seller não encontrados para este owner.")
+        return seller
+    base = db.scalar(
+        select(BasePreco).where(
+            BasePreco.id_base == int(base_id),
+            BasePreco.sub_base == (owner.sub_base or "").strip(),
+        )
+    )
+    if base is None:
+        raise HTTPException(404, "Dados de seller não encontrados para este owner.")
 
-    stmt = select(BaseSellerDados).where(BaseSellerDados.owner_id == id_owner)
-    if base_id is not None:
-        stmt = stmt.where(BaseSellerDados.base_id == base_id)
-
-    seller = db.scalar(stmt)
+    seller = db.scalar(
+        select(BaseSellerDados).where(
+            BaseSellerDados.owner_id == id_owner,
+            BaseSellerDados.base_id == int(base_id),
+        )
+    )
     if not seller:
         raise HTTPException(404, "Dados de seller não encontrados para este owner.")
     return seller
@@ -592,15 +625,39 @@ def upsert_seller_dados(
     owner = db.get(Owner, id_owner)
     if not owner:
         raise HTTPException(404, "Owner não encontrado.")
+    if current_user.role == 1 and (owner.sub_base or "").strip() != (getattr(current_user, "sub_base", None) or "").strip():
+        raise HTTPException(404, "Owner não encontrado.")
 
     data = body.model_dump(exclude_unset=True)
     base_id = data.get("base_id")
-
-    # Buscar por (owner_id, base_id) para permitir um registro de seller por base
-    stmt = select(BaseSellerDados).where(BaseSellerDados.owner_id == id_owner)
-    if base_id is not None:
-        stmt = stmt.where(BaseSellerDados.base_id == base_id)
-    seller = db.scalar(stmt)
+    if base_id is None:
+        if current_user.role != 0:
+            raise HTTPException(422, "Informe o seller.")
+        seller = db.scalar(select(BaseSellerDados).where(BaseSellerDados.owner_id == id_owner).limit(1))
+    else:
+        base = db.scalar(
+            select(BasePreco).where(
+                BasePreco.id_base == int(base_id),
+                BasePreco.sub_base == (owner.sub_base or "").strip(),
+            )
+        )
+        if base is None:
+            raise HTTPException(404, "Seller não encontrado nesta operação.")
+        seller = db.scalar(
+            select(BaseSellerDados).where(
+                BaseSellerDados.owner_id == id_owner,
+                BaseSellerDados.base_id == int(base_id),
+            )
+        )
+        if seller is None and (getattr(owner, "tipo_owner", None) or "").strip().lower() == "base":
+            seller = db.scalar(
+                select(BaseSellerDados).where(
+                    BaseSellerDados.owner_id == id_owner,
+                    BaseSellerDados.base_id.is_(None),
+                )
+            )
+            if seller is not None:
+                seller.base_id = int(base_id)
 
     definir_pix = "chave_pix" in data or "chave_pix_tipo" in data
     pix_tipo = getattr(seller, "chave_pix_tipo", None) if seller else None
@@ -614,19 +671,13 @@ def upsert_seller_dados(
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
 
     if not seller:
-        cnpj = (data.get("cnpj") or "").strip()
-        rua = (data.get("rua") or "").strip()
-        numero = (data.get("numero") or "").strip()
-        bairro = (data.get("bairro") or "").strip()
-        cidade = (data.get("cidade") or "").strip()
-        cep = (data.get("cep") or "").strip()
-        tipo_owner = (getattr(owner, "tipo_owner", None) or "subbase").strip().lower()
-        # Owner tipo Base (Seller) exige CNPJ e endereço. Subbase: todos opcionais, inclusive PIX.
-        if tipo_owner == "base" and not all([cnpj, rua, numero, bairro, cidade, cep]):
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                "Campos obrigatórios para criar seller: cnpj, rua, numero, bairro, cidade, cep.",
-            )
+        cnpj = (data.get("cnpj") or "").strip() or None
+        rua = (data.get("rua") or "").strip() or None
+        numero = (data.get("numero") or "").strip() or None
+        bairro = (data.get("bairro") or "").strip() or None
+        cidade = (data.get("cidade") or "").strip() or None
+        cep = (data.get("cep") or "").strip() or None
+        # Cadastro mínimo: CNPJ e endereço são opcionais. Se vierem, grava.
 
         seller = BaseSellerDados(
             owner_id=id_owner,
@@ -646,24 +697,22 @@ def upsert_seller_dados(
 
     else:
         # atualização parcial
-        if "base_id" in data:
-            seller.base_id = data["base_id"]
         if "cnpj" in data:
-            seller.cnpj = (data["cnpj"] or "").strip() or seller.cnpj
+            seller.cnpj = (data["cnpj"] or "").strip() or None
         if "rua" in data:
-            seller.rua = (data["rua"] or "").strip() or seller.rua
+            seller.rua = (data["rua"] or "").strip() or None
         if "numero" in data:
-            seller.numero = (data["numero"] or "").strip() or seller.numero
+            seller.numero = (data["numero"] or "").strip() or None
         if "complemento" in data:
             seller.complemento = (data["complemento"] or "").strip() or None
         if "bairro" in data:
-            seller.bairro = (data["bairro"] or "").strip() or seller.bairro
+            seller.bairro = (data["bairro"] or "").strip() or None
         if "cidade" in data:
-            seller.cidade = (data["cidade"] or "").strip() or seller.cidade
+            seller.cidade = (data["cidade"] or "").strip() or None
         if "estado" in data:
             seller.estado = (data["estado"] or "").strip() or None
         if "cep" in data:
-            seller.cep = (data["cep"] or "").strip() or seller.cep
+            seller.cep = (data["cep"] or "").strip() or None
         if definir_pix:
             seller.chave_pix = pix_chave
             seller.chave_pix_tipo = pix_tipo

@@ -274,6 +274,29 @@ def ler_entrada(
     existente = db.scalar(
         select(Saida).where(Saida.sub_base == sub_base, Saida.codigo == codigo)
     )
+    from hub_ownership import checar_propriedade_bipagem
+
+    bloqueio_hub = checar_propriedade_bipagem(
+        db,
+        sub_base=sub_base,
+        codigo=codigo,
+        qr_payload_raw=qr_payload_raw,
+        saida_local=existente,
+    )
+    if bloqueio_hub is not None:
+        return bloqueio_hub
+    from hub_copia import STATUS_RECEBIDO_TRANSPORTADORA, garantir_copia_leitura
+
+    existente = garantir_copia_leitura(
+        db,
+        sub_base=sub_base,
+        codigo=codigo,
+        saida_local=existente,
+        status_inicial=STATUS_RECEBIDO_TRANSPORTADORA,
+        username=current_user.username,
+        user_id=getattr(current_user, "id", None),
+        qr_payload_raw=qr_payload_raw,
+    )
     controle = _controle_entrada(db, sub_base)
 
     if existente is None:
@@ -327,6 +350,35 @@ def ler_entrada(
             raise HTTPException(500, f"Erro ao registrar entrada: {e}")
 
     status_norm = normalizar_status_saida(existente.status)
+    from hub_flex import flex_aplicavel, registrar_coleta_implicita
+
+    if status_norm == "aguardando_coleta" and flex_aplicavel(existente):
+        status_anterior = existente.status
+        existente.status = STATUS_NA_BASE
+        qr_result = apply_qr_payload_if_needed(existente, qr_payload_raw, servico_val)
+        registrar_coleta_implicita(
+            db,
+            existente,
+            origem="entrada",
+            user_id=getattr(current_user, "id", None),
+            status_anterior=status_anterior,
+        )
+        db.add(
+            SaidaHistorico(
+                id_saida=existente.id_saida,
+                evento="entrada_base",
+                status_anterior=status_anterior,
+                status_novo=STATUS_NA_BASE,
+                user_id=getattr(current_user, "id", None),
+            )
+        )
+        try:
+            db.commit()
+            return _entrada_ok_payload(existente, ja_existia=True, qr_result=qr_result)
+        except Exception:
+            db.rollback()
+            raise HTTPException(500, "Erro ao atualizar entrada.")
+
     bloqueio = _resposta_gate_entrada(
         rejeitar_entrada_sem_coleta(
             controle_ativo=controle,
@@ -378,7 +430,7 @@ def ler_entrada(
             },
         )
 
-    if status_norm == "coletado":
+    if status_norm == "coletado" or (status_norm or "").strip().upper() == "RECEBIDO_TRANSPORTADORA":
         status_anterior = existente.status
         existente.status = STATUS_NA_BASE
         qr_result = apply_qr_payload_if_needed(existente, qr_payload_raw, servico_val)

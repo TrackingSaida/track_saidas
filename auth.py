@@ -217,6 +217,7 @@ class UserResponse(BaseModel):
     ignorar_coleta: bool = False
     modo_operacao: Optional[str] = None
     tipo_owner: Optional[str] = None
+    clientes_modo: Optional[str] = None
     must_change_password: Optional[bool] = None
     entrada_obrigatoria_habilitada: bool = False
     conferencia_saida_habilitada: bool = False
@@ -547,6 +548,12 @@ def _tipo_owner_from_owner(owner: Owner) -> str:
     return "base" if v == "base" else "subbase"
 
 
+def _clientes_modo_from_owner(owner: Owner) -> str:
+    from clientes_modo import clientes_modo_do_owner
+
+    return clientes_modo_do_owner(owner)
+
+
 def _claims(
     user: User,
     owner: Owner,
@@ -583,6 +590,7 @@ def _claims(
         "owner_ativo": bool(owner.ativo),
         "modo_operacao": (owner.modo_operacao or "codigo") if hasattr(owner, "modo_operacao") else "codigo",
         "tipo_owner": _tipo_owner_from_owner(owner),
+        "clientes_modo": _clientes_modo_from_owner(owner),
         # valor SEMPRE como string (Decimal-safe)
         "owner_valor": str(owner.valor or 0),
         "must_change_password": _must_change_password_from_user(user),
@@ -687,6 +695,7 @@ def _issue_staff_auth(
             "ignorar_coleta": owner.ignorar_coleta,
             "modo_operacao": (owner.modo_operacao or "codigo") if hasattr(owner, "modo_operacao") else "codigo",
             "tipo_owner": _tipo_owner_from_owner(owner),
+            "clientes_modo": _clientes_modo_from_owner(owner),
             "must_change_password": must_change,
         },
     }
@@ -734,6 +743,7 @@ def _claims_motoboy(user: User, motoboy: Motoboy, owner: Owner, sub_base: str) -
         "owner_ativo": bool(owner.ativo),
         "modo_operacao": (owner.modo_operacao or "codigo") if hasattr(owner, "modo_operacao") else "codigo",
         "tipo_owner": _tipo_owner_from_owner(owner),
+        "clientes_modo": _clientes_modo_from_owner(owner),
         "owner_valor": str(owner.valor or 0),
         "must_change_password": _must_change_password_from_user(user),
         "devolucao_sub_base_habilitada": bool(
@@ -784,6 +794,9 @@ def _user_from_claims(payload: Dict[str, Any]) -> User:
     u.tipo_owner = (payload.get("tipo_owner") or "subbase").strip().lower()
     if u.tipo_owner not in ("base", "subbase"):
         u.tipo_owner = "subbase"
+    from clientes_modo import normalizar_clientes_modo
+
+    u.clientes_modo = normalizar_clientes_modo(payload.get("clientes_modo"), tipo_owner=u.tipo_owner)
     u.pode_ler_coleta = bool(payload.get("pode_ler_coleta", False))
     u.pode_realizar_coleta = bool(payload.get("pode_realizar_coleta", u.pode_ler_coleta))
     u.pode_realizar_entrada = bool(payload.get("pode_realizar_entrada", False))
@@ -925,6 +938,7 @@ def _hydrate_motoboy_permissions_from_db(
         user.ignorar_coleta = ignorar
         user.modo_operacao = modo
         user.tipo_owner = _tipo_owner_from_owner(owner)
+        user.clientes_modo = _clientes_modo_from_owner(owner)
         user.owner_valor = Decimal(str(owner.valor or 0))
         user.devolucao_sub_base_habilitada = bool(getattr(owner, "devolucao_sub_base_habilitada", False))
         user.entrada_obrigatoria_habilitada = bool(getattr(owner, "entrada_obrigatoria_habilitada", False))
@@ -1407,6 +1421,7 @@ async def read_users_me(
     # Preferir sub_base da sessão (JWT), essencial para root com base selecionada no login
     avulso_exige_foto = False
     tipo_owner = getattr(current_user, "tipo_owner", None) or "subbase"
+    clientes_modo = getattr(current_user, "clientes_modo", None) or "bases"
     ignorar_coleta = bool(getattr(request.state, "ignorar_coleta", False))
     modo_operacao = getattr(current_user, "modo_operacao", None) or "codigo"
     entrada_obrigatoria = bool(getattr(current_user, "entrada_obrigatoria_habilitada", False))
@@ -1431,6 +1446,7 @@ async def read_users_me(
         )
         if owner is not None:
             tipo_owner = _tipo_owner_from_owner(owner)
+            clientes_modo = _clientes_modo_from_owner(owner)
             ignorar_coleta = bool(owner.ignorar_coleta)
             modo_operacao = (getattr(owner, "modo_operacao", None) or "codigo")
             entrada_obrigatoria = bool(getattr(owner, "entrada_obrigatoria_habilitada", False))
@@ -1525,6 +1541,7 @@ async def read_users_me(
         ignorar_coleta=ignorar_coleta,
         modo_operacao=modo_operacao,
         tipo_owner=tipo_owner,
+        clientes_modo=clientes_modo,
         must_change_password=bool(getattr(db_user, "must_change_password", False)),
         entrada_obrigatoria_habilitada=entrada_obrigatoria,
         conferencia_saida_habilitada=conferencia,

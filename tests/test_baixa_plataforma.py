@@ -16,7 +16,7 @@ from baixa_plataforma_pure import (
     rotulo_evento_plataforma,
     shopee_status_final,
 )
-from models import Saida, SaidaHistorico
+from models import Saida, SaidaDetail, SaidaHistorico
 from qr_payload_utils import extrair_qr_ml_de_zpl
 
 QR_ML = '{"id":"48246684477","t":"lm","sender_id":123456,"hash_code":"abcXYZ=","security_digit":"0"}'
@@ -80,9 +80,13 @@ def _db():
     cols_hist = ", ".join(
         f"{c.name} INTEGER PRIMARY KEY" if c.primary_key else c.name for c in SaidaHistorico.__table__.columns
     )
+    cols_detail = ", ".join(
+        f"{c.name} INTEGER PRIMARY KEY" if c.primary_key else c.name for c in SaidaDetail.__table__.columns
+    )
     with engine.begin() as conn:
         conn.execute(text(f"CREATE TABLE saidas ({cols_saida})"))
         conn.execute(text(f"CREATE TABLE saida_historico ({cols_hist})"))
+        conn.execute(text(f"CREATE TABLE saidas_detail ({cols_detail})"))
         conn.execute(text(
             "INSERT INTO saidas (id_saida, timestamp, data, status, is_grande, avulso_criado_excepcional) VALUES "
             "(1, '2026-10-13 10:00:00', '2026-10-13', 'em_rota', 0, 0), "
@@ -122,6 +126,113 @@ def test_aplicar_baixa_entregue_cancelado_e_sinalizado():
             (3, "cancelado_plataforma", "coletado", "coletado"),
         ]
         assert json.loads(hist[1].payload) == {"plataforma": "Shopee", "status_plataforma": "entregue"}
+
+
+def test_baixa_flags_off_ignora_foto_de_coletado(monkeypatch):
+    monkeypatch.setenv("HUB_SYNC_ENABLED", "false")
+    monkeypatch.setenv("HUB_DISTRIBUTION_ENABLED", "false")
+    engine = _db()
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO saidas_detail (id_saida, status, tentativa, foto_url) "
+            "VALUES (3, 'Coletado', 1, 'foto/ocorrencia.jpg')"
+        ))
+    with Session(engine) as db:
+        from baixa_plataforma_service import aplicar_baixa
+
+        with db.begin_nested():
+            acao = aplicar_baixa(db, db.get(Saida, 3), FINAL_ENTREGUE, "Mercado Livre")
+        db.commit()
+        assert acao == ACAO_ENTREGAR
+        assert db.get(Saida, 3).status == "entregue"
+
+
+def test_baixa_nao_sobrescreve_comprovante_entrega(monkeypatch):
+    monkeypatch.setenv("HUB_SYNC_ENABLED", "true")
+    monkeypatch.setenv("HUB_DISTRIBUTION_ENABLED", "true")
+    engine = _db()
+    with engine.begin() as conn:
+        conn.execute(text(
+            "UPDATE saidas SET status = 'entregue' WHERE id_saida = 3"
+        ))
+        conn.execute(text(
+            "INSERT INTO saidas_detail (id_saida, status, tentativa, foto_url) "
+            "VALUES (3, 'Entregue', 1, 'foto/comprovante.jpg')"
+        ))
+    with Session(engine) as db:
+        from baixa_plataforma_service import aplicar_baixa
+
+        with db.begin_nested():
+            acao = aplicar_baixa(db, db.get(Saida, 3), FINAL_CANCELADO, "Mercado Livre")
+        db.commit()
+        assert acao is None
+        assert db.get(Saida, 3).status == "entregue"
+
+
+def test_baixa_flags_on_lista_copia_de_outro_tenant(monkeypatch):
+    monkeypatch.setenv("HUB_SYNC_ENABLED", "true")
+    monkeypatch.setenv("HUB_DISTRIBUTION_ENABLED", "true")
+    engine = _db()
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE integration_accounts (id INTEGER PRIMARY KEY, provider, external_account_id)"))
+        conn.execute(text("CREATE TABLE hub_shipments (id INTEGER PRIMARY KEY, account_id, provider, external_shipment_id)"))
+        conn.execute(text(
+            "INSERT INTO integration_accounts (id, provider, external_account_id) VALUES (1, 'mercado_livre', '77')"
+        ))
+        conn.execute(text(
+            "INSERT INTO hub_shipments (id, account_id, provider, external_shipment_id) VALUES (9, 1, 'mercado_livre', '99')"
+        ))
+        conn.execute(text(
+            "UPDATE saidas SET sub_base = 'transp', base = 'Seller', ml_shipment_id = 99, hub_shipment_id = 9 WHERE id_saida = 1"
+        ))
+        conn.execute(text(
+            "INSERT INTO saidas (id_saida, timestamp, data, sub_base, codigo, status, is_grande, avulso_criado_excepcional, ml_shipment_id, hub_shipment_id) "
+            "VALUES (5, '2026-10-13 10:00:00', '2026-10-13', 'coletora', 'BR99', 'RECEBIDO_TRANSPORTADORA', 0, 0, 99, 9)"
+        ))
+    with Session(engine) as db:
+        from baixa_plataforma_service import _saidas_hub_outros_tenants
+
+        copias = _saidas_hub_outros_tenants(
+            db,
+            sub_base_origem="transp",
+            provider="mercado_livre",
+            external_account_id="77",
+            coluna_ref=Saida.ml_shipment_id,
+            dias=3650,
+            limite=10,
+        )
+        assert [s.sub_base for s in copias] == ["coletora"]
+
+
+def test_baixa_flags_off_nao_lista_copia_de_outro_tenant(monkeypatch):
+    monkeypatch.setenv("HUB_SYNC_ENABLED", "false")
+    monkeypatch.setenv("HUB_DISTRIBUTION_ENABLED", "false")
+    engine = _db()
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE integration_accounts (id INTEGER PRIMARY KEY, provider, external_account_id)"))
+        conn.execute(text("CREATE TABLE hub_shipments (id INTEGER PRIMARY KEY, account_id, provider, external_shipment_id)"))
+        conn.execute(text(
+            "INSERT INTO integration_accounts (id, provider, external_account_id) VALUES (1, 'mercado_livre', '77')"
+        ))
+        conn.execute(text(
+            "INSERT INTO hub_shipments (id, account_id, provider, external_shipment_id) VALUES (9, 1, 'mercado_livre', '99')"
+        ))
+        conn.execute(text(
+            "INSERT INTO saidas (id_saida, timestamp, data, sub_base, codigo, status, is_grande, avulso_criado_excepcional, ml_shipment_id, hub_shipment_id) "
+            "VALUES (5, '2026-10-13 10:00:00', '2026-10-13', 'coletora', 'BR99', 'RECEBIDO_TRANSPORTADORA', 0, 0, 99, 9)"
+        ))
+    with Session(engine) as db:
+        from baixa_plataforma_service import _saidas_hub_outros_tenants
+
+        assert _saidas_hub_outros_tenants(
+            db,
+            sub_base_origem="transp",
+            provider="mercado_livre",
+            external_account_id="77",
+            coluna_ref=Saida.ml_shipment_id,
+            dias=3650,
+            limite=10,
+        ) == []
 
 
 def test_extrair_qr_ml_de_zpl():

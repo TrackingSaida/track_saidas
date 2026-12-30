@@ -45,6 +45,10 @@ def normalizar_status_saida(raw: Optional[str]) -> str:
         return "coletado"
     if lower == "aguardando_coleta":
         return "aguardando_coleta"
+    if lower in ("enviado_sub_base", "enviado à sub-base", "enviado a sub-base"):
+        return "ENVIADO_SUB_BASE"
+    if lower in ("recebido_transportadora", "recebido da transportadora"):
+        return "RECEBIDO_TRANSPORTADORA"
     if lower in ("não coletado", "nao coletado", "não coletada", "nao coletada"):
         return "não coletado"
     if lower in ("na_base", "na base"):

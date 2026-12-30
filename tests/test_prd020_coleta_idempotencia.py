@@ -129,7 +129,7 @@ def test_completar_atualiza_row_existente():
 
 
 def test_finalizar_ja_finalizado_e_idempotente_por_status():
-    """Espelha o gate da rota: participante finalizado → sem mutação."""
+    """Sem a mesma X-Client-Action-Id, participante finalizado não muta de novo."""
     participante = SimpleNamespace(status="finalizado")
     assert getattr(participante, "status", None) == "finalizado"
     execucao = SimpleNamespace(
@@ -138,3 +138,24 @@ def test_finalizar_ja_finalizado_e_idempotente_por_status():
     )
     assert getattr(execucao, "status", None) in ("coletado", "sem_volume")
     assert all(getattr(p, "status", None) == "finalizado" for p in execucao.participantes)
+
+
+def test_replay_finalizar_nao_usa_status_reaberto():
+    """Retry da mesma ação deve devolver o resultado gravado, mesmo se a sessão reabriu."""
+    db = MagicMock()
+    db.scalar.return_value = SimpleNamespace(
+        resultado_json=json.dumps(
+            {
+                "id_execucao": 9,
+                "status": "em_coleta",
+                "participantes": [{"user_id": 1, "status": "finalizado"}],
+            }
+        )
+    )
+    action, replay = claim_client_action(
+        db, sub_base="SB", client_action_id="finalizar-1", codigo="finalizar:9"
+    )
+    assert action == "replay"
+    assert replay is not None
+    assert replay["id_execucao"] == 9
+    assert replay["participantes"][0]["status"] == "finalizado"

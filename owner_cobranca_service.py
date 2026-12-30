@@ -16,7 +16,7 @@ from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from pedido_sincronizado import SQL_SINCRONIZADO_NAO_COLETADO
+from pedido_sincronizado import sql_sincronizado_nao_coletado
 from owner_cobranca_engine import (
     AJUSTE_PERIODO_TIPOS,
     AJUSTE_TIPOS,
@@ -228,8 +228,7 @@ def _bounds(ini: date, fim: date) -> Tuple[datetime, datetime]:
     return datetime.combine(ini, time.min), datetime.combine(fim + timedelta(days=1), time.min)
 
 
-_SQL_EVENTOS = text(
-    """
+_SQL_EVENTOS_BASE = """
     WITH codigos AS (
         SELECT s.codigo
           FROM saidas s
@@ -261,9 +260,18 @@ _SQL_EVENTOS = text(
      WHERE s.sub_base = :sb
        AND s.codigo IN (SELECT codigo FROM codigos)
     """
-    # Pedido sincronizado (ML/Shopee) nunca coletado não é cobrado do owner.
-    + "   AND NOT " + SQL_SINCRONIZADO_NAO_COLETADO + "\n"
-)
+
+
+def sql_eventos_owner():
+    """Pedido sincronizado nunca coletado fica de fora; com flex, movimento real libera a cobrança."""
+    return text(
+        _SQL_EVENTOS_BASE
+        + "   AND NOT " + sql_sincronizado_nao_coletado() + "\n"
+    )
+
+
+# Compatível com o teste que inspeciona o SQL no momento da importação (flags off).
+_SQL_EVENTOS = sql_eventos_owner()
 
 _SQL_MANUAIS = text(
     """
@@ -312,7 +320,7 @@ def _to_date(v: Any) -> Optional[date]:
 
 def carregar_eventos(db: Session, sub_base: str, ini: date, fim: date) -> List[EventoCodigo]:
     t0, t1 = _bounds(ini, fim)
-    rows = db.execute(_SQL_EVENTOS, {"sb": sub_base, "ini": ini, "fim": fim, "t0": t0, "t1": t1}).all()
+    rows = db.execute(sql_eventos_owner(), {"sb": sub_base, "ini": ini, "fim": fim, "t0": t0, "t1": t1}).all()
     return [
         EventoCodigo(
             id_saida=int(r.id_saida),

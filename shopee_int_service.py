@@ -264,11 +264,12 @@ def sync_envios_sub_base(
     max_pedidos: int = 300,
 ) -> dict[str, Any]:
     """
-    Importa pedidos Shopee prontos para coleta das lojas vinculadas a seller da sub_base:
+    Importa pedidos Shopee prontos para coleta das lojas autenticadas da sub_base:
     cria Saida (aguardando_coleta, código = rastreio BR…) + SaidaDetail (destinatário) e
-    completa dados faltantes de saídas já registradas. Mesmas regras do ML: loja sem vínculo
-    é pulada; com cobertura de CEP configurada, pedido novo fora da área é rejeitado e
-    listado em "fora_cobertura". Pedido ainda sem rastreio não é importado (volta no próximo sync).
+    completa dados faltantes de saídas já registradas. Sem vínculo manual, o cadastro
+    mínimo nasce do shop_id. Com cobertura de CEP configurada, pedido novo fora da área
+    é rejeitado e listado em "fora_cobertura". Pedido ainda sem rastreio não é importado
+    (volta no próximo sync).
     """
     from cobertura_cep_service import cep_coberto, list_prefixos_ativos
     from models import BasePreco, Saida, SaidaDetail, SaidaHistorico
@@ -305,15 +306,34 @@ def sync_envios_sub_base(
         }
         sellers.append(seller)
 
+        from seller_minimo_service import garantir_seller_minimo, nome_exibicao_seller
+
         base_row = None
         if token.id_base is not None:
             base_row = db.scalar(
                 select(BasePreco).where(BasePreco.id_base == token.id_base, BasePreco.sub_base == sub_base)
             )
-        if base_row is None or not (base_row.base or "").strip():
-            seller["motivo"] = "sem_vinculo"
-            continue
-        base_nome = base_row.base.strip()
+        if base_row is None:
+            try:
+                base_row = garantir_seller_minimo(
+                    db,
+                    sub_base,
+                    canal="shopee",
+                    canal_id=int(token.shop_id),
+                    nickname=token.shop_name,
+                )
+                token.id_base = int(base_row.id_base)
+                seller["id_base"] = int(base_row.id_base)
+                db.flush()
+            except Exception:
+                seller["motivo"] = "sem_vinculo"
+                continue
+        base_nome = nome_exibicao_seller(
+            base_row,
+            nickname=token.shop_name,
+            canal="shopee",
+            canal_id=int(token.shop_id),
+        )
         seller["base_nome"] = base_nome
 
         try:
@@ -413,12 +433,12 @@ def sync_envios_todas_sub_bases(
     dias: int = 7,
     max_runtime_seconds: int = 240,
 ) -> dict[str, Any]:
-    """Cron: sincroniza todas as sub_bases com loja Shopee vinculada a seller, com orçamento de tempo."""
+    """Cron: sincroniza todas as sub_bases com loja Shopee autenticada, com orçamento de tempo."""
     inicio = time.monotonic()
     sub_bases = [
         sb
         for (sb,) in db.query(ShopeeToken.sub_base)
-        .filter(ShopeeToken.id_base.isnot(None))
+        .filter(ShopeeToken.sub_base.isnot(None))
         .distinct()
         .order_by(ShopeeToken.sub_base)
         .all()
@@ -426,9 +446,15 @@ def sync_envios_todas_sub_bases(
     ]
     resultados: list[dict[str, Any]] = []
     pendentes_tempo: list[str] = []
+    from clientes_modo import owner_trabalha_com_sellers
+    from models import Owner
+
     for sb in sub_bases:
         if time.monotonic() - inicio > max_runtime_seconds:
             pendentes_tempo.append(sb)
+            continue
+        owner = db.scalar(select(Owner).where(Owner.sub_base == sb))
+        if not owner_trabalha_com_sellers(owner):
             continue
         try:
             resultados.append(sync_envios_sub_base(db, sb, dias=dias))
