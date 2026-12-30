@@ -94,12 +94,14 @@ def agregar_resumo_fechamento(
     val_cf = sum((_dec(r.get("valor_cancel_flex")) for r in itens), _ZERO)
     val_ca = sum((_dec(r.get("valor_cancel_avulso")) for r in itens), _ZERO)
     valor_bruto = sum((_dec(r.get("valor_feitos")) for r in itens), _ZERO)
+    valor_g = sum((_dec(r.get("valor_g")) for r in itens), _ZERO)
     valor_cancelados = sum((_dec(r.get("valor_cancelados")) for r in itens), _ZERO)
     ajustes = (_dec(valor_adicao) - _dec(valor_subtracao)).quantize(Decimal("0.01"))
     return {
         "feitos": feitos_s + feitos_f + feitos_a,
         "cancelados": canc_s + canc_f + canc_a,
         "pacotes_grandes": sum(int(r.get("g_total") or 0) for r in itens),
+        "valor_g": valor_g.quantize(Decimal("0.01")),
         "valor_bruto": valor_bruto.quantize(Decimal("0.01")),
         "valor_cancelados": valor_cancelados.quantize(Decimal("0.01")),
         "ajustes": ajustes,

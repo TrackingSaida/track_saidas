@@ -124,6 +124,8 @@ def _pessoa(db, user_id, username, motoboy_id, sub_base):
                 sub_base="base-a",
                 ativo=True,
                 confirmacao_saida_sessoes_habilitada=False,
+                # Testes deste arquivo descrevem o fluxo com aceite ligado.
+                transferencia_aceite_origem_habilitada=True,
             )
         )
     db.add(
@@ -884,3 +886,156 @@ def test_push_pedido_transferencia_formato():
     data = mock_send.call_args.kwargs.get("data") or {}
     assert data.get("acao") == "pediu_transferencia"
     assert data.get("autor")
+
+
+def _desligar_aceite(db):
+    owner = db.get(Owner, 1)
+    owner.transferencia_aceite_origem_habilitada = False
+    db.commit()
+
+
+@patch("saida_transferencia_service._push_origem")
+@patch("saida_transferencia_service._push_resolucao")
+def test_padrao_desligado_motoboy_saiu_sem_pendencia(mock_res, mock_orig):
+    """Padrão da base: motoboy assume na hora, mesmo com SAIU e rota ativa."""
+    db = _sqlite()
+    _base(db)
+    _desligar_aceite(db)
+    a = _saida(db, "D1", status="SAIU_PARA_ENTREGA", motoboy_id=10)
+    b = _saida(db, "D2", status="SAIU_PARA_ENTREGA", motoboy_id=10)
+    _rota_ativa(db, 10, [int(a.id_saida), int(b.id_saida)])
+
+    gated = tentar_gate_reatribuicao(
+        db,
+        saida=a,
+        sub_base="base-a",
+        motoboy_destino_id=11,
+        solicitante_user_id=2,
+        solicitante_motoboy_id=11,
+        solicitante_role=4,
+    )
+    assert gated is False
+    assert pendencia_ativa_da_saida(db, int(a.id_saida)) is None
+    mock_orig.assert_not_called()
+
+
+@patch("saida_transferencia_service._push_origem")
+@patch("saida_transferencia_service._push_resolucao")
+def test_padrao_desligado_staff_continua_imediato(mock_res, mock_orig):
+    db = _sqlite()
+    _base(db)
+    _desligar_aceite(db)
+    a = _saida(db, "D3", status="EM_ROTA", motoboy_id=10)
+    gated = tentar_gate_reatribuicao(
+        db,
+        saida=a,
+        sub_base="base-a",
+        motoboy_destino_id=11,
+        solicitante_user_id=99,
+        solicitante_role=1,
+    )
+    assert gated is False
+    assert pendencia_ativa_da_saida(db, int(a.id_saida)) is None
+
+
+@patch("saida_transferencia_service._push_origem")
+@patch("saida_transferencia_service._push_resolucao")
+def test_flag_ligada_mantem_aceite_em_rota(mock_res, mock_orig):
+    db = _sqlite()
+    _base(db)
+    owner = db.get(Owner, 1)
+    assert bool(owner.transferencia_aceite_origem_habilitada) is True
+    a = _saida(db, "D4")
+    b = _saida(db, "D5")
+    _rota_ativa(db, 10, [int(a.id_saida), int(b.id_saida)])
+    with pytest.raises(HTTPException) as err:
+        tentar_gate_reatribuicao(
+            db,
+            saida=a,
+            sub_base="base-a",
+            motoboy_destino_id=11,
+            solicitante_user_id=2,
+            solicitante_motoboy_id=11,
+            solicitante_role=4,
+        )
+    assert err.value.status_code == 409
+    assert err.value.detail["code"] == CODE_AGUARDANDO
+    assert pendencia_ativa_da_saida(db, int(a.id_saida)) is not None
+
+
+@patch("saida_transferencia_service._push_origem")
+@patch("saida_transferencia_service._push_resolucao")
+def test_obsolecer_sub_base_nao_mexe_outra_base(mock_res, mock_orig):
+    from saida_transferencia_service import obsolecer_pendencias_da_sub_base
+
+    db = _sqlite()
+    _base(db)
+    a = _saida(db, "D6", status="SAIU_PARA_ENTREGA", motoboy_id=10)
+    with pytest.raises(HTTPException):
+        tentar_gate_reatribuicao(
+            db,
+            saida=a,
+            sub_base="base-a",
+            motoboy_destino_id=11,
+            solicitante_user_id=2,
+            solicitante_motoboy_id=11,
+            solicitante_role=4,
+        )
+    pend_a = pendencia_ativa_da_saida(db, int(a.id_saida))
+    assert pend_a is not None
+
+    db.add(
+        Owner(
+            id_owner=2,
+            email="b@b.c",
+            username="base-b",
+            valor=0,
+            sub_base="base-b",
+            ativo=True,
+            transferencia_aceite_origem_habilitada=True,
+        )
+    )
+    _pessoa(db, 3, "opb", 20, "base-b")
+    _pessoa(db, 4, "opb2", 21, "base-b")
+    outra = Saida(
+        sub_base="base-b",
+        username="opb",
+        entregador="Bia",
+        motoboy_id=20,
+        codigo="D7",
+        servico="Shopee",
+        status="SAIU_PARA_ENTREGA",
+        data=_hoje_operacional(),
+        timestamp=datetime.utcnow(),
+    )
+    db.add(outra)
+    db.flush()
+    with pytest.raises(HTTPException):
+        tentar_gate_reatribuicao(
+            db,
+            saida=outra,
+            sub_base="base-b",
+            motoboy_destino_id=21,
+            solicitante_user_id=4,
+            solicitante_motoboy_id=21,
+            solicitante_role=4,
+        )
+    pend_b = pendencia_ativa_da_saida(db, int(outra.id_saida))
+    assert pend_b is not None
+
+    n = obsolecer_pendencias_da_sub_base(db, sub_base="base-a", user_id=1)
+    db.commit()
+    assert n == 1
+    assert pendencia_ativa_da_saida(db, int(a.id_saida)) is None
+    ainda = pendencia_ativa_da_saida(db, int(outra.id_saida))
+    assert ainda is not None
+    assert ainda.status == STATUS_PENDENTE
+    assert ainda.sub_base == "base-b"
+
+    avisados = {
+        (call.kwargs.get("motoboy_id"), call.kwargs.get("tipo"), call.kwargs.get("transferencia_id"))
+        for call in mock_res.call_args_list
+    }
+    assert (10, "transferencia_resolvida", int(pend_a.id)) in avisados
+    assert (11, "transferencia_recusada", int(pend_a.id)) in avisados
+    assert all(item[2] != int(pend_b.id) for item in avisados)

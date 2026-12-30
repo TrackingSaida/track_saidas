@@ -87,6 +87,7 @@ class FechamentoResumoOut(BaseModel):
     feitos: int = 0
     cancelados: int = 0
     pacotes_grandes: int = 0
+    valor_g: Decimal = Decimal("0.00")
     valor_bruto: Decimal = Decimal("0.00")
     valor_cancelados: Decimal = Decimal("0.00")
     ajustes: Decimal = Decimal("0.00")

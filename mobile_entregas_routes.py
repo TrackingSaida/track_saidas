@@ -126,7 +126,6 @@ from route_api_status import (
 from saida_operacional_utils import (
     carregar_contexto_operacional,
     carregar_marcos_operacionais_fechamento,
-    EVENTOS_ATRIBUICAO_VALIDOS,
     deve_excluir_saida_operacional,
     janela_timestamp_periodo,
     timestamp_operacional_marcos,
@@ -1352,24 +1351,16 @@ def extrato_financeiro_motoboy(
     if modo not in ("grupo_entregue", "todos", "cancelados"):
         modo = "grupo_entregue"
 
+    # Mesmo recorte inicial do fechamento: só o timestamp da saída no período.
+    # A data da leitura ou reatribuição continua filtrando o dia depois desta busca.
     dt_inicio = datetime.combine(periodo_inicio, datetime.min.time())
     dt_fim_exclusivo = datetime.combine(periodo_fim + timedelta(days=1), datetime.min.time())
-    eventos_operacionais = tuple(EVENTOS_ATRIBUICAO_VALIDOS)
-    subq_hist_periodo = select(1).where(
-        SaidaHistorico.id_saida == Saida.id_saida,
-        SaidaHistorico.evento.in_(eventos_operacionais),
-        SaidaHistorico.timestamp >= dt_inicio,
-        SaidaHistorico.timestamp < dt_fim_exclusivo,
-    )
     q = select(Saida).where(
         Saida.sub_base == sub_base,
         Saida.motoboy_id == motoboy_id,
         Saida.codigo.isnot(None),
-        (
-            (Saida.timestamp >= dt_inicio)
-            & (Saida.timestamp < dt_fim_exclusivo)
-        )
-        | exists(subq_hist_periodo),
+        Saida.timestamp >= dt_inicio,
+        Saida.timestamp < dt_fim_exclusivo,
     ).order_by(Saida.data.desc(), Saida.timestamp.desc())
     rows_all = run_db_query_with_retry(db, lambda: db.scalars(q).all())
     rows_periodo = list(rows_all)
@@ -1386,6 +1377,7 @@ def extrato_financeiro_motoboy(
             continue
         rows.append(s)
 
+    # Ocorrência fica fora do filtro padrão, como no fechamento. Cancelado tem filtro próprio.
     grupo_entregue = {STATUS_SAIU_PARA_ENTREGA, STATUS_EM_ROTA, STATUS_ENTREGUE}
     precos = resolver_precos_motoboy(db, sub_base, motoboy_id=motoboy_id)
     precos_mobile = {
