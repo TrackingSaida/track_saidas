@@ -58,7 +58,7 @@ OPERACAO_TZ = ZoneInfo("America/Sao_Paulo")
 
 # Status considerados válidos (saiu/em rota/entregue/ausente — alinhado ao app mobile)
 # Incluir "saiu_para_entrega" pois o app mobile grava SAIU_PARA_ENTREGA
-STATUS_SAIDAS_VALIDOS = ["saiu", "saiu pra entrega", "saiu_pra_entrega", "saiu_para_entrega", "em_rota", "entregue", "ausente"]
+STATUS_SAIDAS_VALIDOS = ["saiu", "saiu pra entrega", "saiu_pra_entrega", "saiu_para_entrega", "em_rota", "entregue", "ausente", "enviado_para_base"]
 STATUS_CANCELADO = "cancelado"
 STATUS_COLETADO = "coletado"
 
@@ -484,8 +484,22 @@ def get_visao_360(
     # --- 9. Ranking motoboys (período atual) ---
     entregador_agg: Dict[str, Dict[str, Any]] = {}  # key: nome normalizado (evita duplicata mesmo id em uns, null em outros)
 
+    from base_parceira_service import nomes_base_por_ids
+
+    nomes_repasse = nomes_base_por_ids(
+        db,
+        [
+            int(s.repasse_base_id)
+            for s in saidas_validas
+            if getattr(s, "repasse_base_id", None) is not None
+        ],
+    )
     for s in saidas_validas:
-        nome = (s.entregador or "").strip() or "Sem nome"
+        rid = getattr(s, "repasse_base_id", None)
+        if rid is not None:
+            nome = (nomes_repasse.get(int(rid)) or s.entregador or "").strip() or "Sem nome"
+        else:
+            nome = (s.entregador or "").strip() or "Sem nome"
         key = (nome.strip().upper() or "S/N").replace("  ", " ")  # nome normalizado como chave única
 
         if key not in entregador_agg:

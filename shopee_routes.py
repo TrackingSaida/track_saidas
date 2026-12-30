@@ -688,6 +688,9 @@ def shopee_vincular_seller(
         base_row = _base_vinculada(db, sub_base, body.id_base)
         if base_row is None:
             raise HTTPException(404, "Seller cadastrado não encontrado nesta sub_base.")
+        from base_parceira_service import recusar_autenticacao_se_parceira
+
+        recusar_autenticacao_se_parceira(base_row)
         conflito = (
             db.query(ShopeeToken)
             .filter(
@@ -715,6 +718,10 @@ def shopee_vincular_seller(
             )
     for tk in tokens:
         tk.id_base = body.id_base
+    if base_row is not None:
+        from base_parceira_service import desmarcar_se_autenticou
+
+        desmarcar_se_autenticou(db, base_row)
     db.commit()
     return {"shop_id": shop_id, "id_base": body.id_base, "base_nome": base_row.base if base_row else None}
 

@@ -1,5 +1,17 @@
 # Migrações
 
+## base_parceira_repasse.sql
+
+**Obrigatória antes** do deploy da base parceira no modo Ambos.
+Aditiva e idempotente. Adiciona `base.entrega_pedidos`, `saidas.repasse_base_id`, o check de destino único
+e as tabelas `base_preco_pagar`, `base_repasse_fechamento` e itens.
+Sem ela a API pode responder **500** na listagem de saídas e no cadastro de clientes, porque o modelo já lê as colunas novas.
+Não aplicar no banco compartilhado de homologação/produção.
+
+```bash
+psql "$DATABASE_URL" -f migrations/base_parceira_repasse.sql
+```
+
 ## seller_clientes_modo.sql
 
 **Obrigatória antes** do deploy de sellers por configuração, cadastro mínimo e cobertura entre owners.

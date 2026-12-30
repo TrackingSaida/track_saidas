@@ -119,7 +119,10 @@ def vincular_ml_onboarding(
     if cobertura_conflita_ml(db, int(user_id_ml), ctx.sub_base):
         return False
     if ctx.id_base:
-        if _seller_da_sub(db, ctx.sub_base, ctx.id_base) is None:
+        base_alvo = _seller_da_sub(db, ctx.sub_base, ctx.id_base)
+        if base_alvo is None:
+            return False
+        if bool(getattr(base_alvo, "entrega_pedidos", False)):
             return False
         garantir_seller_minimo(
             db,
@@ -178,7 +181,10 @@ def vincular_shopee_onboarding(
     if cobertura_conflita_shopee(db, int(shop_id), ctx.sub_base):
         return False
     if ctx.id_base:
-        if _seller_da_sub(db, ctx.sub_base, ctx.id_base) is None:
+        base_alvo = _seller_da_sub(db, ctx.sub_base, ctx.id_base)
+        if base_alvo is None:
+            return False
+        if bool(getattr(base_alvo, "entrega_pedidos", False)):
             return False
         garantir_seller_minimo(
             db,

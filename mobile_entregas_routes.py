@@ -4993,6 +4993,37 @@ def scan_codigo(
             },
         )
 
+    if status_norm == "ENVIADO_PARA_BASE" or getattr(saida, "repasse_base_id", None) is not None:
+        from base_parceira_service import nome_base_repasse
+
+        nome_base = nome_base_repasse(db, getattr(saida, "repasse_base_id", None)) or "a base"
+        registrar_log_leitura_critico(
+            sub_base=sub_base,
+            username=getattr(user, "username", None),
+            origem=origem,
+            tipo="saida",
+            codigo=saida.codigo,
+            resultado="enviado_para_base",
+            role=role,
+            motoboy_id=motoboy_id,
+            id_saida=saida.id_saida,
+            origem_app="mobile",
+            endpoint="/mobile/scan",
+            db=db,
+        )
+        return JSONResponse(
+            status_code=409,
+            content={
+                "code": "ENVIADO_PARA_BASE",
+                "id_saida": saida.id_saida,
+                "status_atual": saida.status,
+                "repasse_base_id": getattr(saida, "repasse_base_id", None),
+                "base": nome_base,
+                "conflito": False,
+                "message": f"Pedido já foi enviado para {nome_base}.",
+            },
+        )
+
     # Em rota / saiu:
     # - staff segue sem conflito
     # - mesmo motoboy segue sem conflito
@@ -5201,6 +5232,22 @@ def scan_codigo(
         return JSONResponse(
             status_code=422,
             content=_status_finalizado_detail(saida, status_norm),
+        )
+    if status_norm == "ENVIADO_PARA_BASE" or getattr(saida, "repasse_base_id", None) is not None:
+        from base_parceira_service import nome_base_repasse
+
+        nome_base = nome_base_repasse(db, getattr(saida, "repasse_base_id", None)) or "a base"
+        return JSONResponse(
+            status_code=409,
+            content={
+                "code": "ENVIADO_PARA_BASE",
+                "id_saida": saida.id_saida,
+                "status_atual": saida.status,
+                "repasse_base_id": getattr(saida, "repasse_base_id", None),
+                "base": nome_base,
+                "conflito": False,
+                "message": f"Pedido já foi enviado para {nome_base}.",
+            },
         )
     if status_norm not in (
         STATUS_SAIU_PARA_ENTREGA,
@@ -5689,6 +5736,18 @@ def assumir_entrega(
         raise HTTPException(status_code=422, detail=_status_finalizado_detail(s, status_norm))
     if _status_esta_finalizado(status_norm) and status_norm != STATUS_ENTREGUE:
         raise HTTPException(status_code=422, detail=_status_finalizado_detail(s, status_norm))
+    if status_norm == "ENVIADO_PARA_BASE" or getattr(s, "repasse_base_id", None) is not None:
+        from base_parceira_service import nome_base_repasse
+
+        nome_base = nome_base_repasse(db, getattr(s, "repasse_base_id", None)) or "a base"
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "ENVIADO_PARA_BASE",
+                "id_saida": s.id_saida,
+                "message": f"Pedido já foi enviado para {nome_base}.",
+            },
+        )
 
     role = _role_int(user)
     staff = _is_staff_entrega_role(role)

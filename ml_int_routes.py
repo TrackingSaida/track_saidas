@@ -356,6 +356,9 @@ def ml_int_vincular_seller(
         base_row = _base_vinculada(db, sub_base, body.id_base)
         if base_row is None:
             raise HTTPException(404, "Seller cadastrado não encontrado nesta sub_base.")
+        from base_parceira_service import recusar_autenticacao_se_parceira
+
+        recusar_autenticacao_se_parceira(base_row)
         conflito = _conta_ml_do_seller(db, sub_base, body.id_base, user_id_ml)
         if conflito is not None:
             nick = (conflito.user_nickname_ml or "").strip() or str(conflito.user_id_ml)
@@ -375,6 +378,10 @@ def ml_int_vincular_seller(
     for c in conexoes:
         c.id_base = body.id_base
         c.atualizado_em = datetime.utcnow()
+    if base_row is not None:
+        from base_parceira_service import desmarcar_se_autenticou
+
+        desmarcar_se_autenticou(db, base_row)
     db.commit()
     return {
         "user_id_ml": user_id_ml,

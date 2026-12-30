@@ -17,7 +17,16 @@ from sqlalchemy.orm import Session
 
 from db import get_db
 from auth import get_current_user
-from models import BaseFechamento, Coleta, Entregador, EntregadorFechamento, Motoboy, Saida, User
+from models import (
+    BaseFechamento,
+    BaseRepasseFechamento,
+    Coleta,
+    Entregador,
+    EntregadorFechamento,
+    Motoboy,
+    Saida,
+    User,
+)
 from saida_operacional_utils import filtrar_saidas_por_periodo_operacional
 
 from entregador_routes import resolver_precos_entregador, resolver_precos_motoboy, _normalizar_servico
@@ -38,7 +47,7 @@ from contabilidade_balanco_pure import (
 router = APIRouter(prefix="/contabilidade", tags=["Contabilidade"])
 
 # Incluir "saiu_para_entrega" pois o app mobile grava SAIU_PARA_ENTREGA
-STATUS_SAIDAS_VALIDOS = ["saiu", "saiu pra entrega", "saiu_pra_entrega", "saiu_para_entrega", "em_rota", "entregue", "ausente", "pendente"]
+STATUS_SAIDAS_VALIDOS = ["saiu", "saiu pra entrega", "saiu_pra_entrega", "saiu_para_entrega", "em_rota", "entregue", "ausente", "pendente", "enviado_para_base"]
 STATUS_FECHAMENTO_CONTABIL = ("GERADO", "REAJUSTADO", "FECHADO", "PAGO")  # FECHADO = legado
 
 
@@ -254,6 +263,19 @@ def _consultar_fechamentos_entregador(
     ).all()
 
 
+def _consultar_fechamentos_repasse(
+    db: Session, sub_base: str, data_inicio: date, data_fim: date
+) -> List[BaseRepasseFechamento]:
+    return db.scalars(
+        select(BaseRepasseFechamento).where(
+            BaseRepasseFechamento.sub_base == sub_base,
+            BaseRepasseFechamento.periodo_inicio <= data_fim,
+            BaseRepasseFechamento.periodo_fim >= data_inicio,
+            func.upper(BaseRepasseFechamento.status).in_(STATUS_FECHAMENTO_CONTABIL),
+        )
+    ).all()
+
+
 def _carregar_saidas_periodo(
     db: Session, sub_base: str, data_inicio: date, data_fim: date, modo: str
 ) -> Tuple[List[Saida], Dict[int, Any], Dict[int, Tuple[Optional[int], Optional[int]]]]:
@@ -462,7 +484,7 @@ def _lado_receber(
     )
 
 
-def _lado_pagar(rows_fech: List[EntregadorFechamento], pendente: Decimal, qtd_pendente: int) -> BalancoLado:
+def _lado_pagar(rows_fech: List[Any], pendente: Decimal, qtd_pendente: int) -> BalancoLado:
     gerado = pago = Decimal("0")
     qtd_gerado = qtd_pago = 0
     for f in rows_fech:
@@ -488,13 +510,14 @@ def _lados_periodo(
     """Balanço completo de um período avulso (usado na comparação com o período anterior)."""
     rows_coletas = _consultar_coletas(db, sub_base, data_inicio, data_fim)
     rows_fech = _consultar_fechamentos_entregador(db, sub_base, data_inicio, data_fim)
+    rows_repasse = _consultar_fechamentos_repasse(db, sub_base, data_inicio, data_fim)
     rows_saidas, op_ctx_map, actor_por_saida = _carregar_saidas_periodo(db, sub_base, data_inicio, data_fim, modo)
     pendente, _, _, qtd = _estimar_despesa_pendente(
         db, sub_base, rows_saidas, actor_por_saida, op_ctx_map, _mapa_cobertura_entregador(rows_fech), {}
     )
     return (
         _lado_receber(db, sub_base, data_inicio, data_fim, rows_coletas),
-        _lado_pagar(rows_fech, pendente, qtd),
+        _lado_pagar(list(rows_fech) + list(rows_repasse), pendente, qtd),
     )
 
 
@@ -592,7 +615,10 @@ def get_resumo_contabilidade(
 
     # ---- 3) DESPESA CONFIRMADA (fechamentos GERADO/REAJUSTADO/FECHADO/PAGO) ----
     rows_fech = _consultar_fechamentos_entregador(db, sub_base, data_inicio, data_fim)
-    despesas_confirmadas = sum(_decimal(f.valor_final) for f in rows_fech)
+    rows_repasse = _consultar_fechamentos_repasse(db, sub_base, data_inicio, data_fim)
+    despesas_confirmadas = sum(_decimal(f.valor_final) for f in rows_fech) + sum(
+        _decimal(f.valor_final) for f in rows_repasse
+    )
     cache_coberto = _mapa_cobertura_entregador(rows_fech)
 
     # ---- 3b) DESPESA PENDENTE (saídas não cobertas por fechamento) ----
@@ -849,8 +875,11 @@ def get_resumo_contabilidade(
                     func.upper(EntregadorFechamento.status).in_(STATUS_FECHAMENTO_CONTABIL),
                 )
             ).all()
+            rows_r_prev = _consultar_fechamentos_repasse(db, sub_base, prev_ini, prev_fim)
             rec_ant = sum(_decimal(c.valor_total) for c in rows_c_prev)
-            desp_ant = sum(_decimal(f.valor_final) for f in rows_f_prev)
+            desp_ant = sum(_decimal(f.valor_final) for f in rows_f_prev) + sum(
+                _decimal(f.valor_final) for f in rows_r_prev
+            )
             rec_ant_d = _decimal(rec_ant)
             desp_ant_d = _decimal(desp_ant)
             lucro_ant = _decimal(rec_ant_d - desp_ant_d)
@@ -874,7 +903,7 @@ def get_resumo_contabilidade(
 
     # ---- 10b) Balanço por status (pendente, gerado, recebido/pago) ----
     receber = _lado_receber(db, sub_base, data_inicio, data_fim, rows_coletas)
-    pagar = _lado_pagar(rows_fech, despesas_pendentes, qtd_saidas_pendentes)
+    pagar = _lado_pagar(list(rows_fech) + list(rows_repasse), despesas_pendentes, qtd_saidas_pendentes)
     delta_dias_bal = (data_fim - data_inicio).days + 1
     bal_prev_fim = data_inicio - timedelta(days=1)
     bal_prev_ini = bal_prev_fim - timedelta(days=delta_dias_bal - 1)

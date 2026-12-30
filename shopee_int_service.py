@@ -324,6 +324,9 @@ def sync_envios_sub_base(
                 )
                 token.id_base = int(base_row.id_base)
                 seller["id_base"] = int(base_row.id_base)
+                from base_parceira_service import desmarcar_se_autenticou
+
+                desmarcar_se_autenticou(db, base_row)
                 db.flush()
             except Exception:
                 seller["motivo"] = "sem_vinculo"

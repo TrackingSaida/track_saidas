@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from db import get_db
 from db_utils import run_db_query_with_retry
 from auth import get_current_user
-from models import User, Saida, Coleta, Entregador, Owner, OwnerCobrancaItem, Motoboy, MotoboySubBase, SaidaHistorico, SaidaDetail
+from models import User, Saida, Coleta, Entregador, Owner, OwnerCobrancaItem, Motoboy, MotoboySubBase, SaidaHistorico, SaidaDetail, BasePreco
 from saida_prerequisito import avaliar_prerequisito_saida
 from entrega_audit_log import audit_entrega, norm_client_action_id
 from saida_operacional_utils import (
@@ -282,6 +282,8 @@ class SaidaOut(BaseModel):
     username: Optional[str]
     entregador: Optional[str]
     motoboy_id: Optional[int] = None
+    repasse_base_id: Optional[int] = None
+    repasse_base_nome: Optional[str] = None
     data_hora_entrega: Optional[datetime] = None
     codigo: Optional[str]
     servico: Optional[str]
@@ -313,6 +315,7 @@ class SaidaUpdate(BaseModel):
     entregador_id: Optional[int] = None
     entregador: Optional[str] = None
     motoboy_id: Optional[int] = None
+    repasse_base_id: Optional[int] = None
     status: Optional[str] = None
     codigo: Optional[str] = None
     servico: Optional[str] = None
@@ -329,6 +332,7 @@ class SaidaLerIn(BaseModel):
     entregador_id: Optional[int] = None
     entregador: Optional[str] = None
     motoboy_id: Optional[int] = None  # Prioridade sobre entregador_id quando preenchido
+    repasse_base_id: Optional[int] = None  # Base que entrega; exclusivo com motoboy_id
     servico: str = Field(min_length=1)
     # Quando True e código não existe: permite registrar com status "não coletado" mesmo com ignorar_coleta=False
     registrar_nao_coletado: bool = False
@@ -342,6 +346,7 @@ class ConfirmarNovaSaidaMesmoEntregadorIn(BaseModel):
     motoboy_id: Optional[int] = None
     entregador_id: Optional[int] = None
     entregador: Optional[str] = None
+    repasse_base_id: Optional[int] = None
     origem: str = "web"
 
 
@@ -353,6 +358,7 @@ class LancarAvulsoIn(BaseModel):
     entregador_id: Optional[int] = None
     entregador: Optional[str] = None
     motoboy_id: Optional[int] = None
+    repasse_base_id: Optional[int] = None
     # Foto(s) do lançamento (presign pending); obrigatória(s) se avulso_exige_foto.
     foto_object_key: Optional[str] = Field(default=None, max_length=500)
     photo_id: Optional[str] = Field(default=None, max_length=80)
@@ -411,6 +417,8 @@ class SaidaDetalheCompletoOut(BaseModel):
     username: Optional[str] = None
     entregador: Optional[str] = None
     motoboy_id: Optional[int] = None
+    repasse_base_id: Optional[int] = None
+    repasse_base_nome: Optional[str] = None
     data_hora_entrega: Optional[datetime] = None
     ausencias_total: int = 0
     bloqueado_ausencias: bool = False
@@ -461,6 +469,7 @@ STATUS_AUSENTE = "AUSENTE"
 STATUS_CANCELADO = "CANCELADO"
 STATUS_ENCERRADO_SISTEMA = "ENCERRADO_SISTEMA"
 STATUS_NA_BASE = "NA_BASE"
+STATUS_ENVIADO_PARA_BASE = "ENVIADO_PARA_BASE"
 
 
 def normalizar_status_saida(raw: Optional[str]) -> str:
@@ -480,6 +489,8 @@ def normalizar_status_saida(raw: Optional[str]) -> str:
         return "aguardando_coleta"
     if lower in ("enviado_sub_base", "enviado à sub-base", "enviado a sub-base"):
         return "ENVIADO_SUB_BASE"
+    if lower in ("enviado_para_base", "enviado para a base", "enviado para base"):
+        return STATUS_ENVIADO_PARA_BASE
     if lower in ("recebido_transportadora", "recebido da transportadora"):
         return "RECEBIDO_TRANSPORTADORA"
     if lower in ("não coletado", "nao coletado", "não coletada", "nao coletada"):
@@ -518,6 +529,7 @@ def _status_ja_em_rota_ou_saida(status_norm: str) -> bool:
         STATUS_SAIU_PARA_ENTREGA,
         STATUS_EM_ROTA,
         STATUS_AGUARDANDO_CONFIRMACAO_SAIDA,
+        STATUS_ENVIADO_PARA_BASE,
     ):
         return True
     return False
@@ -830,10 +842,12 @@ def _should_store_qr_payload_raw(servico: str, qr_raw: Optional[str]) -> bool:
     return should_store_qr_payload_raw(servico, qr_raw)
 
 
-def _saida_out_com_qr(row: Saida, qr_result: Optional[dict] = None) -> dict:
+def _saida_out_com_qr(row: Saida, qr_result: Optional[dict] = None, db: Optional[Session] = None) -> dict:
     data = SaidaOut.model_validate(row).model_dump(mode="json")
     if qr_result:
         data.update(qr_flags_for_response(qr_result))
+    if db is not None and getattr(row, "repasse_base_id", None) is not None:
+        data["repasse_base_nome"] = _nome_base_repasse(db, int(row.repasse_base_id))
     return data
 
 
@@ -913,6 +927,8 @@ def _status_group_aliases(token: str) -> List[str]:
         "na base": ["na base", "na_base"],
         "etiquetado": ["etiquetado"],
         "etiqueta gerada": ["etiquetado"],
+        "enviado para base": ["enviado_para_base", "enviado para base", "ENVIADO_PARA_BASE"],
+        "enviado para a base": ["enviado_para_base", "enviado para a base"],
     }
     normalized = list(groups.get(key, [key]))
     out: set[str] = set()
@@ -929,14 +945,71 @@ def _acao_equivalente(evento_norm: str) -> str:
     return resolver_chave_acao(evento_norm) or ""
 
 
+def _nome_base_repasse(db: Session, repasse_base_id: Optional[int]) -> Optional[str]:
+    from base_parceira_service import nome_base_repasse
+
+    return nome_base_repasse(db, repasse_base_id)
+
+
 def _nome_executor_atual(db: Session, saida: Saida) -> Optional[str]:
-    """Resolve nome exibível do responsável atual priorizando motoboy_id."""
+    """Resolve nome exibível do responsável atual: motoboy ou base que entrega."""
     mid = getattr(saida, "motoboy_id", None)
     if mid is not None:
         motoboy = db.get(Motoboy, mid)
         if motoboy:
             return _get_motoboy_nome(db, motoboy)
+    rid = getattr(saida, "repasse_base_id", None)
+    if rid is not None:
+        return _nome_base_repasse(db, int(rid))
     return getattr(saida, "entregador", None)
+
+
+def _validar_destino_exclusivo(
+    motoboy_id: Optional[int],
+    repasse_base_id: Optional[int],
+    id_vinculo_sub_base: Optional[int] = None,
+) -> None:
+    destinos = sum(
+        1
+        for v in (motoboy_id, repasse_base_id, id_vinculo_sub_base)
+        if v is not None
+    )
+    if destinos > 1:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "DESTINO_AMBIGUO",
+                "message": "Informe motoboy, base que entrega ou sub-base, não mais de um destino.",
+            },
+        )
+
+
+def _exigir_staff_para_repasse(role: Any) -> None:
+    try:
+        role_int = int(role)
+    except (TypeError, ValueError):
+        role_int = -1
+    if role_int not in (0, 1, 2):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "REPASSE_SOMENTE_STAFF",
+                "message": "Apenas a operação pode enviar pedidos para uma base.",
+            },
+        )
+
+
+def _resolve_base_repasse(db: Session, sub_base: str, owner: Optional[Owner], repasse_base_id: int) -> BasePreco:
+    from base_parceira_service import validar_destino_repasse
+
+    base = db.get(BasePreco, int(repasse_base_id))
+    erro = validar_destino_repasse(db, owner=owner, base=base, sub_base=sub_base)
+    if erro:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "BASE_REPASSE_INVALIDA", "message": erro},
+        )
+    return base
 
 
 # ============================================================
@@ -1150,6 +1223,12 @@ def ler_saida(
     entregador_id: Optional[int] = None
     entregador_nome: str = ""
     vinculo_transferencia = None
+    repasse_base_id: Optional[int] = None
+    base_repasse = None
+
+    _validar_destino_exclusivo(
+        payload.motoboy_id, payload.repasse_base_id, payload.id_vinculo_sub_base
+    )
 
     if payload.id_vinculo_sub_base is not None:
         from hub_copia import regra_dois_owners_ativa, vinculo_ativo_da_origem
@@ -1172,6 +1251,13 @@ def ler_saida(
                 },
             )
         entregador_nome = (vinculo_transferencia.nome or "Sub-base").strip()
+    elif payload.repasse_base_id is not None:
+        _exigir_staff_para_repasse(role)
+        base_repasse = _resolve_base_repasse(
+            db, sub_base, owner_row, int(payload.repasse_base_id)
+        )
+        repasse_base_id = int(base_repasse.id_base)
+        entregador_nome = ""
     elif payload.motoboy_id is not None:
         motoboy = _resolve_motoboy_for_subbase(db, sub_base, payload.motoboy_id)
         motoboy_id = motoboy.id_motoboy
@@ -1185,7 +1271,7 @@ def ler_saida(
     else:
         raise HTTPException(
             status_code=422,
-            detail={"code": "ENTREGADOR_OBRIGATORIO", "message": "Informe motoboy_id ou entregador_id/entregador."},
+            detail={"code": "ENTREGADOR_OBRIGATORIO", "message": "Informe motoboy_id, base que entrega ou entregador."},
         )
 
     # motoboy_id só é conhecido após resolver o destinatário.
@@ -1196,10 +1282,16 @@ def ler_saida(
     )
     # Flag on: staff e motoboy bipam em AGUARDANDO + sessão; atribuição/push no Finalizar.
     # Flag off: legado SAIU_PARA_ENTREGA imediato (staff e motoboy).
-    fluxo_sessoes = bool(fluxo_sessoes_owner) and vinculo_transferencia is None
+    fluxo_sessoes = (
+        bool(fluxo_sessoes_owner)
+        and vinculo_transferencia is None
+        and repasse_base_id is None
+    )
     status_saida_lida = (
         "ENVIADO_SUB_BASE"
         if vinculo_transferencia is not None
+        else STATUS_ENVIADO_PARA_BASE
+        if repasse_base_id is not None
         else STATUS_AGUARDANDO_CONFIRMACAO_SAIDA
         if fluxo_sessoes
         else STATUS_SAIU_PARA_ENTREGA
@@ -1208,7 +1300,48 @@ def ler_saida(
     def _status_final_leitura() -> str:
         if vinculo_transferencia is not None:
             return "ENVIADO_SUB_BASE"
+        if repasse_base_id is not None:
+            return STATUS_ENVIADO_PARA_BASE
         return status_saida_lida if motoboy_id else "saiu"
+
+    def _evento_leitura() -> str:
+        if repasse_base_id is not None:
+            return "enviado_para_base"
+        return "leitura_saida" if fluxo_sessoes else "lido"
+
+    def _payload_leitura() -> Optional[str]:
+        if repasse_base_id is None:
+            return None
+        return json.dumps(
+            {
+                "repasse_base_id": repasse_base_id,
+                "base": _nome_base_repasse(db, repasse_base_id),
+            },
+            ensure_ascii=False,
+        )
+
+    def _aplicar_destino(row: Saida) -> None:
+        if repasse_base_id is not None:
+            row.repasse_base_id = repasse_base_id
+            row.motoboy_id = None
+            row.entregador_id = None
+            row.entregador = None
+        else:
+            row.repasse_base_id = None
+
+    def _mesmo_destino_leitura(row: Saida) -> bool:
+        if repasse_base_id is not None:
+            return getattr(row, "repasse_base_id", None) == repasse_base_id
+        if getattr(row, "repasse_base_id", None) is not None:
+            return False
+        mesmo = False
+        if motoboy_id is not None:
+            mesmo = row.motoboy_id == motoboy_id
+        if not mesmo and entregador_id is not None:
+            mesmo = row.entregador_id == entregador_id
+        if not mesmo:
+            mesmo = _normalizar_nome(entregador_nome or "") == _normalizar_nome(row.entregador or "")
+        return mesmo
 
     def _exigir_transferencia(row: Saida) -> None:
         if vinculo_transferencia is None:
@@ -1264,6 +1397,8 @@ def ler_saida(
                 "fluxo_confirmacao_ativo": fluxo_sessoes_owner,
                 "situacao": row.status,
                 "situacao_label": rotulo_situacao(row.status),
+                "repasse_base_id": getattr(row, "repasse_base_id", None),
+                "repasse_base_nome": _nome_base_repasse(db, getattr(row, "repasse_base_id", None)),
                 **campos_sessao_leitura(db, sessao),
             }
         )
@@ -1342,12 +1477,13 @@ def ler_saida(
                 status_inicial=_status_final_leitura(),
                 username=username,
                 user_id=getattr(current_user, "id", None),
-                evento_historico="leitura_saida" if fluxo_sessoes else "lido",
+                evento_historico=_evento_leitura(),
             )
             if admitida is not None:
                 admitida.entregador = entregador_nome
                 admitida.entregador_id = entregador_id
                 admitida.motoboy_id = motoboy_id
+                _aplicar_destino(admitida)
                 sessao = _vincular_sessao(admitida)
                 db.add(
                     OwnerCobrancaItem(
@@ -1390,9 +1526,12 @@ def ler_saida(
         )
         if gate:
             return JSONResponse(status_code=422, content=gate)
-        # status: "saiu" quando sem coleta; "não coletado" quando usuário confirmou registrar mesmo assim
-        status_inicial = "não coletado" if permitir_soft else (
+        # status: "saiu" quando sem coleta; "não coletado" quando usuário confirmou registrar mesmo assim.
+        # Destino da base que entrega permanece ENVIADO_PARA_BASE, inclusive no registro excepcional.
+        status_inicial = (
             _status_final_leitura()
+            if repasse_base_id is not None
+            else ("não coletado" if permitir_soft else _status_final_leitura())
         )
         store_qr = _should_store_qr_payload_raw(servico, qr_payload_raw)
         try:
@@ -1406,15 +1545,18 @@ def ler_saida(
                 servico=servico,
                 status=status_inicial,
                 qr_payload_raw=qr_payload_raw.strip() if store_qr and qr_payload_raw else None,
+                repasse_base_id=repasse_base_id,
             )
+            _aplicar_destino(row)
             db.add(row)
             db.flush()
             db.add(
                 SaidaHistorico(
                     id_saida=row.id_saida,
-                    evento="leitura_saida" if fluxo_sessoes else "lido",
+                    evento=_evento_leitura(),
                     status_novo=status_inicial,
                     user_id=getattr(current_user, "id", None),
+                    payload=_payload_leitura(),
                 )
             )
             db.add(
@@ -1486,15 +1628,17 @@ def ler_saida(
         existente.entregador = entregador_nome
         if motoboy_id is not None:
             existente.motoboy_id = motoboy_id
+        _aplicar_destino(existente)
         qr_result = apply_qr_payload_if_needed(existente, qr_payload_raw, servico)
         sessao = _vincular_sessao(existente)
         db.add(
             SaidaHistorico(
                 id_saida=existente.id_saida,
-                evento="leitura_saida" if fluxo_sessoes else "lido",
+                evento=_evento_leitura(),
                 status_anterior=status_anterior,
                 status_novo=existente.status,
                 user_id=getattr(current_user, "id", None),
+                payload=_payload_leitura(),
             )
         )
         db.add(
@@ -1541,6 +1685,7 @@ def ler_saida(
         existente.entregador = entregador_nome
         if motoboy_id is not None:
             existente.motoboy_id = motoboy_id
+        _aplicar_destino(existente)
         qr_result = apply_qr_payload_if_needed(existente, qr_payload_raw, servico)
         sessao = _vincular_sessao(existente)
         registrar_coleta_implicita(
@@ -1553,10 +1698,11 @@ def ler_saida(
         db.add(
             SaidaHistorico(
                 id_saida=existente.id_saida,
-                evento="leitura_saida" if fluxo_sessoes else "lido",
+                evento=_evento_leitura(),
                 status_anterior=status_anterior,
                 status_novo=existente.status,
                 user_id=getattr(current_user, "id", None),
+                payload=_payload_leitura(),
             )
         )
         try:
@@ -1597,15 +1743,17 @@ def ler_saida(
         existente.entregador = entregador_nome
         if motoboy_id is not None:
             existente.motoboy_id = motoboy_id
+        _aplicar_destino(existente)
         qr_result = apply_qr_payload_if_needed(existente, qr_payload_raw, servico)
         sessao = _vincular_sessao(existente)
         db.add(
             SaidaHistorico(
                 id_saida=existente.id_saida,
-                evento="leitura_saida" if fluxo_sessoes else "lido",
+                evento=_evento_leitura(),
                 status_anterior=status_anterior,
                 status_novo=existente.status,
                 user_id=getattr(current_user, "id", None),
+                payload=_payload_leitura(),
             )
         )
         try:
@@ -1633,15 +1781,17 @@ def ler_saida(
         existente.entregador = entregador_nome
         if motoboy_id is not None:
             existente.motoboy_id = motoboy_id
+        _aplicar_destino(existente)
         qr_result = apply_qr_payload_if_needed(existente, qr_payload_raw, servico)
         sessao = _vincular_sessao(existente)
         db.add(
             SaidaHistorico(
                 id_saida=existente.id_saida,
-                evento="leitura_saida" if fluxo_sessoes else "lido",
+                evento=_evento_leitura(),
                 status_anterior=status_anterior,
                 status_novo=existente.status,
                 user_id=getattr(current_user, "id", None),
+                payload=_payload_leitura(),
             )
         )
         try:
@@ -1714,14 +1864,8 @@ def ler_saida(
                 raise HTTPException(500, "Erro ao reatribuir saída.")
             return _resposta_leitura(existente, qr_result, sessao)
 
-        # mesmo entregador/motoboy → 200 idempotente (sem 409)
-        mesmo_ent = False
-        if motoboy_id is not None:
-            mesmo_ent = existente.motoboy_id == motoboy_id
-        if not mesmo_ent and entregador_id is not None:
-            mesmo_ent = existente.entregador_id == entregador_id
-        if not mesmo_ent:
-            mesmo_ent = _normalizar_nome(entregador_nome or "") == _normalizar_nome(existente.entregador or "")
+        # mesmo entregador/motoboy/base → 200 idempotente (sem 409)
+        mesmo_ent = _mesmo_destino_leitura(existente)
         if mesmo_ent:
             if _status_esta_finalizado(status_norm):
                 registrar_log_leitura_critico(
@@ -1764,6 +1908,7 @@ def ler_saida(
                     origem_app="web",
                     endpoint="/saidas/ler",
                 )
+                nome_destino = _nome_executor_atual(db, existente) or existente.entregador
                 return JSONResponse(
                     status_code=409,
                     content={
@@ -1772,8 +1917,13 @@ def ler_saida(
                         "data_operacional_anterior": data_operacional.isoformat(),
                         "status_atual": existente.status,
                         "motoboy_id": existente.motoboy_id,
-                        "motoboy_nome": existente.entregador,
-                        "message": "Pedido já lido em data anterior para o mesmo motoboy.",
+                        "repasse_base_id": getattr(existente, "repasse_base_id", None),
+                        "motoboy_nome": nome_destino,
+                        "message": (
+                            "Pedido já lido em data anterior para a mesma base."
+                            if getattr(existente, "repasse_base_id", None) is not None
+                            else "Pedido já lido em data anterior para o mesmo motoboy."
+                        ),
                     },
                 )
             qr_result = apply_qr_payload_if_needed(existente, qr_payload_raw, servico)
@@ -1836,20 +1986,14 @@ def ler_saida(
             "code": "TROCA_ENTREGADOR",
             "id_saida": existente.id_saida,
             "message": "Código já saiu com outro entregador.",
-            "entregador_atual": existente.entregador,
+            "entregador_atual": _nome_executor_atual(db, existente) or existente.entregador,
             "username": existente.username,
             "status_atual": status_norm,
         }
         return JSONResponse(status_code=409, content=troca_payload)
 
     if status_norm == STATUS_ENTREGUE:
-        mesmo_ent = False
-        if motoboy_id is not None:
-            mesmo_ent = existente.motoboy_id == motoboy_id
-        if not mesmo_ent and entregador_id is not None:
-            mesmo_ent = existente.entregador_id == entregador_id
-        if not mesmo_ent:
-            mesmo_ent = _normalizar_nome(entregador_nome or "") == _normalizar_nome(existente.entregador or "")
+        mesmo_ent = _mesmo_destino_leitura(existente)
         if not mesmo_ent:
             registrar_log_leitura_critico(
                 sub_base=sub_base,
@@ -1975,18 +2119,19 @@ def ler_saida(
         existente.entregador = entregador_nome
         if motoboy_id is not None:
             existente.motoboy_id = motoboy_id
+        _aplicar_destino(existente)
         qr_result = apply_qr_payload_if_needed(existente, qr_payload_raw, servico)
         sessao = _vincular_sessao(existente)
         db.add(
             SaidaHistorico(
                 id_saida=existente.id_saida,
-                evento="assumir",
+                evento="enviado_para_base" if repasse_base_id is not None else "assumir",
                 status_anterior=status_anterior,
                 status_novo=existente.status,
                 motoboy_id_anterior=None,
                 motoboy_id_novo=motoboy_id,
                 user_id=getattr(current_user, "id", None),
-                payload="reativado_de_encerrado_sistema",
+                payload=_payload_leitura() or "reativado_de_encerrado_sistema",
             )
         )
         try:
@@ -2059,13 +2204,21 @@ def confirmar_nova_saida_mesmo_entregador(
             },
         )
 
+    _validar_destino_exclusivo(payload.motoboy_id, payload.repasse_base_id)
+    if payload.repasse_base_id is not None:
+        _exigir_staff_para_repasse(getattr(current_user, "role", None))
     mesmo_ent = False
-    if payload.motoboy_id is not None:
-        mesmo_ent = saida.motoboy_id == payload.motoboy_id
-    if not mesmo_ent and payload.entregador_id is not None:
-        mesmo_ent = saida.entregador_id == payload.entregador_id
-    if not mesmo_ent and payload.entregador:
-        mesmo_ent = _normalizar_nome(payload.entregador) == _normalizar_nome(saida.entregador or "")
+    if payload.repasse_base_id is not None:
+        mesmo_ent = getattr(saida, "repasse_base_id", None) == payload.repasse_base_id
+    elif getattr(saida, "repasse_base_id", None) is not None:
+        mesmo_ent = False
+    else:
+        if payload.motoboy_id is not None:
+            mesmo_ent = saida.motoboy_id == payload.motoboy_id
+        if not mesmo_ent and payload.entregador_id is not None:
+            mesmo_ent = saida.entregador_id == payload.entregador_id
+        if not mesmo_ent and payload.entregador:
+            mesmo_ent = _normalizar_nome(payload.entregador) == _normalizar_nome(saida.entregador or "")
     if not mesmo_ent:
         return JSONResponse(
             status_code=409,
@@ -2168,9 +2321,20 @@ def _lancar_avulso_impl(
     motoboy_id: Optional[int] = None
     entregador_id: Optional[int] = None
     entregador_nome = ""
+    repasse_base_id: Optional[int] = None
+    base_repasse = None
 
     motoboy_row = None
-    if payload.motoboy_id is not None:
+    _validar_destino_exclusivo(payload.motoboy_id, payload.repasse_base_id)
+    if payload.repasse_base_id is not None:
+        _exigir_staff_para_repasse(role)
+        owner_avulso = db.scalar(select(Owner).where(Owner.sub_base == sub_base))
+        base_repasse = _resolve_base_repasse(
+            db, sub_base, owner_avulso, int(payload.repasse_base_id)
+        )
+        repasse_base_id = int(base_repasse.id_base)
+        entregador_nome = None
+    elif payload.motoboy_id is not None:
         motoboy_row = _resolve_motoboy_for_subbase(db, sub_base, payload.motoboy_id)
         motoboy_id = motoboy_row.id_motoboy
         entregador_nome = _get_motoboy_nome(db, motoboy_row)
@@ -2291,6 +2455,8 @@ def _lancar_avulso_impl(
     # Staff: sempre SAIU_PARA_ENTREGA sem sessão. Motoboy: flag on → AGUARDANDO.
     if motoboy_id and (not staff_atribuindo) and fluxo_confirmacao_ativo(db, sub_base):
         status_inicial = STATUS_AGUARDANDO_CONFIRMACAO
+    if repasse_base_id is not None:
+        status_inicial = STATUS_ENVIADO_PARA_BASE
     servico = canonicalize_servico("Avulso")
     excepcional = bool(motivo)
 
@@ -2303,6 +2469,7 @@ def _lancar_avulso_impl(
                 entregador=entregador_nome,
                 entregador_id=entregador_id,
                 motoboy_id=motoboy_id,
+                repasse_base_id=repasse_base_id,
                 codigo=codigo,
                 servico=servico,
                 status=status_inicial,
@@ -2333,11 +2500,28 @@ def _lancar_avulso_impl(
                             "codigo": codigo,
                             "motivo_excepcional": motivo or None,
                             "campos": valores_norm,
+                            "repasse_base_id": repasse_base_id,
                         },
                         ensure_ascii=False,
                     ),
                 )
             )
+            if repasse_base_id is not None:
+                db.add(
+                    SaidaHistorico(
+                        id_saida=row.id_saida,
+                        evento="enviado_para_base",
+                        status_novo=status_inicial,
+                        user_id=getattr(current_user, "id", None),
+                        payload=json.dumps(
+                            {
+                                "repasse_base_id": repasse_base_id,
+                                "base": getattr(base_repasse, "base", None),
+                            },
+                            ensure_ascii=False,
+                        ),
+                    )
+                )
             db.add(
                 OwnerCobrancaItem(
                     sub_base=sub_base,
@@ -2542,6 +2726,7 @@ def _montar_item_listar_saida(
         "entregador": nome_executor or row.entregador,
         "entregador_id": getattr(row, "entregador_id", None),
         "motoboy_id": getattr(row, "motoboy_id", None),
+        "repasse_base_id": getattr(row, "repasse_base_id", None),
         "codigo": row.codigo,
         "codigo_exibicao": row.codigo,
         "servico": row.servico,
@@ -3301,6 +3486,8 @@ def get_saida_detalhe(
         username=obj.username,
         entregador=executor_nome,
         motoboy_id=obj.motoboy_id,
+        repasse_base_id=getattr(obj, "repasse_base_id", None),
+        repasse_base_nome=_nome_base_repasse(db, getattr(obj, "repasse_base_id", None)),
         data_hora_entrega=obj.data_hora_entrega,
         ausencias_total=bloqueio["ausencias_total"],
         bloqueado_ausencias=bloqueio["bloqueado_ausencias"],
@@ -3687,6 +3874,7 @@ def atualizar_saida(
     current_user: User = Depends(get_current_user),
 ):
     sub_base = current_user.sub_base
+    _validar_destino_exclusivo(payload.motoboy_id, payload.repasse_base_id)
     obj = _get_owned_saida(db, sub_base, id_saida)
     status_anterior = normalizar_status_saida(obj.status)
     if payload.reverter_cancelamento:
@@ -3696,6 +3884,7 @@ def atualizar_saida(
         payload = payload.model_copy(update={"status": restaurado})
     _validar_alteracao_saida_finalizada(obj, status_anterior, payload, current_user)
     motoboy_anterior = obj.motoboy_id
+    repasse_anterior = getattr(obj, "repasse_base_id", None)
     entregador_anterior = (obj.entregador or "").strip()
     payload_changed = {
         "status": False,
@@ -3725,6 +3914,10 @@ def atualizar_saida(
             )
             obj.entregador_id = entregador_id
             obj.entregador = entregador_nome
+            if payload.repasse_base_id is None and getattr(obj, "repasse_base_id", None) is not None:
+                obj.repasse_base_id = None
+                if status_anterior == STATUS_ENVIADO_PARA_BASE:
+                    obj.status = "saiu"
             payload_changed["executor"] = (
                 payload_changed["executor"]
                 or (entregador_nome or "").strip() != entregador_anterior
@@ -3805,6 +3998,7 @@ def atualizar_saida(
             user_id=getattr(current_user, "id", None),
         )
         obj.motoboy_id = motoboy.id_motoboy
+        obj.repasse_base_id = None
         obj.entregador = payload.entregador or _get_motoboy_nome(db, motoboy)
         obj.entregador_id = None
         # Flag on: staff e motoboy entram em AGUARDANDO + sessão (push no Finalizar).
@@ -3858,6 +4052,7 @@ def atualizar_saida(
                 user_id=getattr(current_user, "id", None),
             )
         obj.motoboy_id = motoboy.id_motoboy
+        obj.repasse_base_id = None
         obj.entregador = payload.entregador or _get_motoboy_nome(db, motoboy)
         fluxo_sessao_patch = fluxo_confirmacao_ativo(db, sub_base)
         if trocou_motoboy and fluxo_sessao_patch:
@@ -3875,6 +4070,34 @@ def atualizar_saida(
         payload_changed["motoboy"] = (motoboy_anterior != obj.motoboy_id)
         payload_changed["executor"] = payload_changed["executor"] or payload_changed["motoboy"]
         payload_changed["status"] = True
+    elif payload.repasse_base_id is not None and not cancelando:
+        _exigir_staff_para_repasse(getattr(current_user, "role", None))
+        owner_patch = db.scalar(select(Owner).where(Owner.sub_base == sub_base))
+        base_repasse = _resolve_base_repasse(
+            db, sub_base, owner_patch, int(payload.repasse_base_id)
+        )
+        mudou_destino = (
+            repasse_anterior != int(base_repasse.id_base)
+            or motoboy_anterior is not None
+            or status_anterior != STATUS_ENVIADO_PARA_BASE
+        )
+        if mudou_destino:
+            encerrar_item_da_operacao_anterior(
+                db,
+                sub_base=sub_base,
+                motoboy_id=motoboy_anterior,
+                id_saida=id_saida,
+                motivo="REATRIBUIDO",
+                user_id=getattr(current_user, "id", None),
+            )
+        obj.motoboy_id = None
+        obj.entregador_id = None
+        obj.entregador = None
+        obj.repasse_base_id = int(base_repasse.id_base)
+        obj.status = STATUS_ENVIADO_PARA_BASE
+        payload_changed["motoboy"] = motoboy_anterior is not None
+        payload_changed["executor"] = mudou_destino
+        payload_changed["status"] = mudou_destino
 
     if payload.status is not None:
         novo_status = status_alvo if status_alvo is not None else normalizar_status_saida(payload.status)
@@ -3901,6 +4124,35 @@ def atualizar_saida(
         novo_status = status_persistido_com_motoboy(novo_status, motoboy_id=obj.motoboy_id)
         payload_changed["status"] = payload_changed["status"] or (novo_status != normalizar_status_saida(obj.status))
         obj.status = novo_status
+
+    if (
+        normalizar_status_saida(obj.status) == STATUS_ENVIADO_PARA_BASE
+        and getattr(obj, "repasse_base_id", None) is None
+    ):
+        raise HTTPException(
+            422,
+            {
+                "code": "BASE_REPASSE_OBRIGATORIA",
+                "message": "Informe a base que entrega para manter o status Enviado para a base.",
+            },
+        )
+    if (
+        getattr(obj, "repasse_base_id", None) is not None
+        and obj.motoboy_id is None
+        and normalizar_status_saida(obj.status) in (
+            "saiu",
+            STATUS_SAIU_PARA_ENTREGA,
+            STATUS_EM_ROTA,
+            STATUS_AGUARDANDO_CONFIRMACAO_SAIDA,
+        )
+    ):
+        raise HTTPException(
+            422,
+            {
+                "code": "MOTOBOY_OBRIGATORIO",
+                "message": "Selecione o motoboy para reatribuir o pedido enviado à base.",
+            },
+        )
 
     if (
         (not staff_atribuindo)
@@ -3985,6 +4237,14 @@ def atualizar_saida(
         evento_historico = _evento_status_manual(status_novo)
     if executor_mudou and evento_historico not in {"cancelado", "entregue", "ausente"}:
         evento_historico = "reatribuido"
+    enviou_para_base = (
+        payload.repasse_base_id is not None
+        and not cancelando
+        and getattr(obj, "repasse_base_id", None) is not None
+        and (status_mudou or executor_mudou)
+    )
+    if enviou_para_base:
+        evento_historico = "enviado_para_base"
 
     if evento_historico:
         hist_payload = None
@@ -3999,6 +4259,14 @@ def atualizar_saida(
                 motivo=getattr(detail_hist, "motivo_ocorrencia", None) if detail_hist else None,
                 observacao=getattr(detail_hist, "observacao_ocorrencia", None) if detail_hist else None,
                 tentativa=getattr(detail_hist, "tentativa", None) if detail_hist else None,
+            )
+        elif evento_historico == "enviado_para_base":
+            hist_payload = json.dumps(
+                {
+                    "repasse_base_id": int(obj.repasse_base_id),
+                    "base": _nome_base_repasse(db, obj.repasse_base_id),
+                },
+                ensure_ascii=False,
             )
         db.add(
             SaidaHistorico(
@@ -4046,7 +4314,13 @@ def atualizar_saida(
         )
 
     invalidate_listar_cache(sub_base)
-    return SaidaOut.model_validate(obj)
+    out = SaidaOut.model_validate(obj)
+    nome_repasse = _nome_base_repasse(db, getattr(obj, "repasse_base_id", None))
+    if nome_repasse:
+        out.repasse_base_nome = nome_repasse
+        if not out.entregador:
+            out.entregador = nome_repasse
+    return out
 
 
 # ============================================================

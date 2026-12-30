@@ -86,6 +86,7 @@ class SaidaListRow:
     is_grande: bool
     categoria_g_id: Optional[int] = None
     data: Optional[date] = None
+    repasse_base_id: Optional[int] = None
 
 
 def clamp_listar_limit(limit: Optional[int], cap: int = MAX_LISTAR_LIMIT) -> Optional[int]:
@@ -169,6 +170,8 @@ def _status_group_aliases(token: str) -> List[str]:
         "etiqueta gerada": ["etiquetado"],
         "enviado sub base": ["enviado_sub_base", "enviado sub base", "ENVIADO_SUB_BASE"],
         "enviado a sub base": ["enviado_sub_base", "enviado sub base"],
+        "enviado para base": ["enviado_para_base", "enviado para base", "ENVIADO_PARA_BASE"],
+        "enviado para a base": ["enviado_para_base", "enviado para a base"],
         "recebido transportadora": ["recebido_transportadora", "recebido transportadora", "RECEBIDO_TRANSPORTADORA"],
         "recebido da transportadora": ["recebido_transportadora", "recebido transportadora"],
     }
@@ -781,6 +784,7 @@ def _build_candidate_stmt(
         Saida.entregador,
         Saida.entregador_id,
         Saida.motoboy_id,
+        Saida.repasse_base_id,
         Saida.codigo,
         Saida.servico,
         Saida.status,
@@ -881,6 +885,9 @@ def _build_candidate_stmt(
                 func.unaccent(func.lower(q))
             )
 
+        from sqlalchemy import exists
+        from models import BasePreco
+
         or_conds = [
             _ua_ilike(Saida.base),
             _ua_ilike(Saida.username),
@@ -888,6 +895,10 @@ def _build_candidate_stmt(
             Saida.codigo.ilike(q),
             _ua_ilike(Saida.servico),
             _ua_ilike(Saida.status),
+            exists().where(
+                BasePreco.id_base == Saida.repasse_base_id,
+                _ua_ilike(BasePreco.base),
+            ),
         ]
         avulso_ex = _orm_localizar_avulso_exists(sub_base, variants)
         if avulso_ex is not None:
@@ -1274,6 +1285,11 @@ def listar_saidas_paginado(
             "s.codigo ILIKE :localizar_q",
             "unaccent(lower(coalesce(s.servico, ''))) ILIKE unaccent(lower(:localizar_q))",
             "unaccent(lower(coalesce(s.status, ''))) ILIKE unaccent(lower(:localizar_q))",
+            """EXISTS (
+              SELECT 1 FROM base br
+              WHERE br.id_base = s.repasse_base_id
+                AND unaccent(lower(coalesce(br.base, ''))) ILIKE unaccent(lower(:localizar_q))
+            )""",
         ]
         if avulso_sql:
             parts.append(avulso_sql)
@@ -1303,12 +1319,14 @@ def listar_saidas_paginado(
         entregador_join = """
       LEFT JOIN motoboys mb ON mb.id_motoboy = c.motoboy_id
       LEFT JOIN users mu ON mu.id = mb.user_id
+      LEFT JOIN base br ON br.id_base = c.repasse_base_id
         """
         entregador_sql = """
           AND unaccent(lower(trim(both FROM coalesce(
             NULLIF(trim(both FROM coalesce(mu.nome, '') || ' ' || coalesce(mu.sobrenome, '')), ''),
             NULLIF(trim(both FROM coalesce(mu.username, '')), ''),
             c.entregador,
+            NULLIF(trim(both FROM coalesce(br.base, '')), ''),
             ''
           )))) = unaccent(lower(:entregador_norm))
         """
@@ -1354,7 +1372,7 @@ def listar_saidas_paginado(
     WITH candidatos AS (
       SELECT
         s.id_saida, s.timestamp, s.data, s.sub_base, s.username, s.entregador,
-        s.entregador_id, s.motoboy_id, s.codigo, s.servico, s.status, s.base, s.is_grande,
+        s.entregador_id, s.motoboy_id, s.repasse_base_id, s.codigo, s.servico, s.status, s.base, s.is_grande,
         s.categoria_g_id
       FROM saidas s
       WHERE s.sub_base = :sub_base
@@ -1460,6 +1478,7 @@ def listar_saidas_paginado(
       p.entregador,
       p.entregador_id,
       p.motoboy_id,
+      p.repasse_base_id,
       p.codigo,
       p.servico,
       p.status,
@@ -1548,6 +1567,14 @@ def listar_saidas_paginado(
         int(r["motoboy_id"]) for r in page_rows_raw if r.get("motoboy_id") is not None
     ]
     page_motoboy_map = _load_motoboy_nome_map(db, page_motoboy_ids)
+    from base_parceira_service import nomes_base_por_ids
+
+    page_repasse_ids = [
+        int(r["repasse_base_id"])
+        for r in page_rows_raw
+        if r.get("repasse_base_id") is not None
+    ]
+    page_repasse_map = nomes_base_por_ids(db, page_repasse_ids)
 
     items = []
     for r in page_rows_raw:
@@ -1559,6 +1586,7 @@ def listar_saidas_paginado(
             entregador=r["entregador"],
             entregador_id=r["entregador_id"],
             motoboy_id=r["motoboy_id"],
+            repasse_base_id=r.get("repasse_base_id"),
             codigo=r["codigo"],
             servico=r["servico"],
             status=r["status"],
@@ -1570,6 +1598,8 @@ def listar_saidas_paginado(
         ctx = ctx_map.get(row.id_saida)
         if row.motoboy_id is not None:
             nome_exec = page_motoboy_map.get(int(row.motoboy_id)) or row.entregador
+        elif row.repasse_base_id is not None:
+            nome_exec = page_repasse_map.get(int(row.repasse_base_id)) or row.entregador
         else:
             nome_exec = row.entregador
         from name_normalizer import normalize_display_name

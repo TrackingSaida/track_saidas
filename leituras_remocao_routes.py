@@ -29,6 +29,7 @@ class RemoverPorCodigoIn(BaseModel):
     base: Optional[str] = None
     data_operacao: Optional[date] = None
     motoboy_id: Optional[int] = None
+    repasse_base_id: Optional[int] = None
     motivo: Optional[str] = Field(default=None, max_length=500)
 
 
@@ -57,6 +58,7 @@ def post_remover_por_codigo(
             base_nome=body.base,
             data_operacao=body.data_operacao,
             motoboy_id=body.motoboy_id,
+            repasse_base_id=body.repasse_base_id,
             motivo=body.motivo,
         )
     except HTTPException:

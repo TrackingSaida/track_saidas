@@ -499,9 +499,29 @@ class BasePreco(Base):
     # semanal | quinzenal | mensal. Nulo = Nenhum, sem validação de ciclo no fechamento.
     periodo_fechamento = Column(Text, nullable=True)
     etiqueta_limite_diario = Column(Integer, nullable=True)
+    # Modo Ambos: base sem autenticação que também recebe pedidos para entregar.
+    entrega_pedidos = Column(Boolean, nullable=False, server_default=text("false"))
 
     def __repr__(self) -> str:
         return f"<BasePreco id_base={self.id_base} sub_base={self.sub_base!r} username={self.username!r}>"
+
+
+# ==========================
+# Tabela: base_preco_pagar (exceção de preço a pagar da base que entrega)
+# ==========================
+class BasePrecoPagar(Base):
+    __tablename__ = "base_preco_pagar"
+
+    id_base = Column(BigInteger, ForeignKey("base.id_base", ondelete="CASCADE"), primary_key=True)
+    sub_base = Column(Text, nullable=False)
+    shopee_valor = Column(Numeric(12, 2), nullable=True)
+    ml_valor = Column(Numeric(12, 2), nullable=True)
+    avulso_valor = Column(Numeric(12, 2), nullable=True)
+    created_at = Column(DateTime(timezone=False), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=False), nullable=False, server_default=func.now())
+
+    def __repr__(self) -> str:
+        return f"<BasePrecoPagar id_base={self.id_base} sub_base={self.sub_base!r}>"
 
 
 # ==========================
@@ -520,6 +540,8 @@ class Saida(Base):
     entregador_id = Column(BigInteger, nullable=True)
     entregador = Column(Text, nullable=True)
     motoboy_id = Column(BigInteger, ForeignKey("motoboys.id_motoboy", ondelete="SET NULL"), nullable=True)
+    # Destino de entrega da base parceira. Exclusivo com motoboy_id.
+    repasse_base_id = Column(BigInteger, ForeignKey("base.id_base", ondelete="RESTRICT"), nullable=True)
     # Deprecated: preferir evento "entregue" em saida_historico para data/hora; mantido em transição.
     data_hora_entrega = Column(DateTime(timezone=False), nullable=True)
 
@@ -2036,6 +2058,69 @@ class CoberturaCepPrefixo(Base):
     ativo = Column(Boolean, nullable=False, server_default=text("true"))
     id_regiao = Column(BigInteger, ForeignKey("cobertura_regiao.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=False), nullable=False, server_default=func.now())
+
+
+# ==========================
+# Tabelas: base_repasse_fechamento (+itens) — A Pagar da base que entrega
+# ==========================
+class BaseRepasseFechamento(Base):
+    __tablename__ = "base_repasse_fechamento"
+    __table_args__ = (
+        UniqueConstraint(
+            "sub_base", "id_base", "periodo_inicio", "periodo_fim",
+            name="uq_base_repasse_fechamento_periodo",
+        ),
+    )
+
+    id_fechamento = Column(BigInteger, primary_key=True, autoincrement=True)
+    sub_base = Column(Text, nullable=False)
+    id_base = Column(BigInteger, ForeignKey("base.id_base", ondelete="RESTRICT"), nullable=False)
+    base = Column(Text, nullable=False)
+    periodo_inicio = Column(Date, nullable=False)
+    periodo_fim = Column(Date, nullable=False)
+    valor_base = Column(Numeric(12, 2), nullable=False, server_default=text("0.00"))
+    valor_adicao = Column(Numeric(12, 2), nullable=False, server_default=text("0.00"))
+    motivo_adicao = Column(Text, nullable=True)
+    valor_subtracao = Column(Numeric(12, 2), nullable=False, server_default=text("0.00"))
+    motivo_subtracao = Column(Text, nullable=True)
+    valor_final = Column(Numeric(12, 2), nullable=False, server_default=text("0.00"))
+    status = Column(Text, nullable=False, server_default=text("'GERADO'"))
+    preco_snapshot = Column(JSON, nullable=False, server_default=text("'{}'::jsonb"))
+    criado_em = Column(DateTime(timezone=False), server_default=func.now())
+    pago_em = Column(DateTime(timezone=False), nullable=True)
+    pago_por = Column(Text, nullable=True)
+
+    itens = relationship(
+        "BaseRepasseFechamentoItem", back_populates="fechamento", cascade="all, delete-orphan"
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<BaseRepasseFechamento id_fechamento={self.id_fechamento} "
+            f"id_base={self.id_base} status={self.status!r}>"
+        )
+
+
+class BaseRepasseFechamentoItem(Base):
+    __tablename__ = "base_repasse_fechamento_itens"
+    __table_args__ = (
+        UniqueConstraint("id_fechamento", "data", name="uq_base_repasse_fechamento_item_data"),
+    )
+
+    id_item = Column(BigInteger, primary_key=True, autoincrement=True)
+    id_fechamento = Column(
+        BigInteger,
+        ForeignKey("base_repasse_fechamento.id_fechamento", ondelete="CASCADE"),
+        nullable=False,
+    )
+    data = Column(Date, nullable=False)
+    shopee = Column(Integer, nullable=False, server_default=text("0"))
+    ml = Column(Integer, nullable=False, server_default=text("0"))
+    avulso = Column(Integer, nullable=False, server_default=text("0"))
+    cancelados = Column(Integer, nullable=False, server_default=text("0"))
+    valor_dia = Column(Numeric(12, 2), nullable=False, server_default=text("0.00"))
+
+    fechamento = relationship("BaseRepasseFechamento", back_populates="itens")
 
 
 class SellerPortalAccess(Base):

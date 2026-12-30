@@ -98,6 +98,7 @@ class BaseCreate(BaseModel):
     dias_coleta: List[int] = Field(default_factory=lambda: [1, 2, 3, 4, 5, 6])
     agenda_coleta_confirmada: bool = False
     periodo_fechamento: Optional[str] = None
+    entrega_pedidos: Optional[bool] = None
 
     @field_validator("dias_coleta")
     @classmethod
@@ -134,6 +135,8 @@ class BaseOut(BaseModel):
     endereco_completo: Optional[str] = None
     # Contas Mercado Livre vinculadas (ml_conexoes.id_base); aditivo, só leitura
     ml_contas: List[Dict[str, Any]] = Field(default_factory=list)
+    entrega_pedidos: bool = False
+    tem_autenticacao: bool = False
     model_config = ConfigDict(from_attributes=True)
 
 class BaseUpdate(BaseModel):
@@ -146,6 +149,7 @@ class BaseUpdate(BaseModel):
     dias_coleta: Optional[List[int]] = None
     agenda_coleta_confirmada: Optional[bool] = None
     periodo_fechamento: Optional[str] = None
+    entrega_pedidos: Optional[bool] = None
 
     @field_validator("dias_coleta")
     @classmethod
@@ -281,6 +285,7 @@ def _base_to_out(
     obj: BasePreco,
     endereco_completo: Optional[str] = None,
     ml_contas: Optional[List[Dict[str, Any]]] = None,
+    tem_autenticacao: bool = False,
 ) -> BaseOut:
     return BaseOut(
         ml_contas=ml_contas or [],
@@ -296,6 +301,8 @@ def _base_to_out(
         agenda_coleta_confirmada=bool(obj.agenda_coleta_confirmada),
         periodo_fechamento=_periodo_lido(getattr(obj, "periodo_fechamento", None)),
         endereco_completo=endereco_completo,
+        entrega_pedidos=bool(getattr(obj, "entrega_pedidos", False)),
+        tem_autenticacao=bool(tem_autenticacao),
     )
 
 
@@ -376,12 +383,17 @@ def criar_precos_base(
         dias_coleta=payload.dias_coleta,
         agenda_coleta_confirmada=bool(payload.agenda_coleta_confirmada),
         periodo_fechamento=payload.periodo_fechamento,
+        entrega_pedidos=False,
     )
 
     db.add(obj)
     db.flush()
     if not (obj.base or "").strip():
         obj.base = f"Seller {int(obj.id_base)}"
+    if payload.entrega_pedidos:
+        from base_parceira_service import aplicar_entrega_pedidos
+
+        aplicar_entrega_pedidos(db, owner=owner, base=obj, entrega_pedidos=True)
     db.commit()
     db.refresh(obj)
 
@@ -420,8 +432,16 @@ def list_bases(
     ids = [int(r.id_base) for r in rows]
     enderecos = _enderecos_por_base_ids(db, ids)
     ml_contas = _ml_contas_por_base_ids(db, sub_base_user, ids)
+    from base_parceira_service import ids_base_autenticados
+
+    autenticados = ids_base_autenticados(db, sub_base_user, ids)
     return [
-        _base_to_out(r, enderecos.get(int(r.id_base)), ml_contas.get(int(r.id_base)))
+        _base_to_out(
+            r,
+            enderecos.get(int(r.id_base)),
+            ml_contas.get(int(r.id_base)),
+            tem_autenticacao=int(r.id_base) in autenticados,
+        )
         for r in rows
     ]
 
@@ -485,7 +505,14 @@ def get_base(
         raise HTTPException(status_code=404, detail="Não encontrado")
     enderecos = _enderecos_por_base_ids(db, [int(obj.id_base)])
     ml_contas = _ml_contas_por_base_ids(db, sub_base_user, [int(obj.id_base)])
-    return _base_to_out(obj, enderecos.get(int(obj.id_base)), ml_contas.get(int(obj.id_base)))
+    from base_parceira_service import base_tem_autenticacao
+
+    return _base_to_out(
+        obj,
+        enderecos.get(int(obj.id_base)),
+        ml_contas.get(int(obj.id_base)),
+        tem_autenticacao=base_tem_autenticacao(db, sub_base_user, int(obj.id_base)),
+    )
 
 # =========================
 # PATCH /base/{id_base}
@@ -548,6 +575,15 @@ def patch_base(
         obj.agenda_coleta_confirmada = bool(body.agenda_coleta_confirmada)
     if "periodo_fechamento" in body.model_fields_set:
         obj.periodo_fechamento = body.periodo_fechamento
+    if body.entrega_pedidos is not None:
+        from base_parceira_service import aplicar_entrega_pedidos, owner_da_sub_base
+
+        aplicar_entrega_pedidos(
+            db,
+            owner=owner_da_sub_base(db, sub_base_user),
+            base=obj,
+            entrega_pedidos=bool(body.entrega_pedidos),
+        )
 
     try:
         db.commit()
@@ -559,7 +595,15 @@ def patch_base(
         )
     db.refresh(obj)
     enderecos = _enderecos_por_base_ids(db, [int(obj.id_base)])
-    return _base_to_out(obj, enderecos.get(int(obj.id_base)))
+    ml_contas = _ml_contas_por_base_ids(db, sub_base_user, [int(obj.id_base)])
+    from base_parceira_service import base_tem_autenticacao
+
+    return _base_to_out(
+        obj,
+        enderecos.get(int(obj.id_base)),
+        ml_contas.get(int(obj.id_base)),
+        tem_autenticacao=base_tem_autenticacao(db, sub_base_user, int(obj.id_base)),
+    )
 
 # =========================
 # DELETE /base/{id_base}
@@ -574,6 +618,26 @@ def delete_base(
     obj = db.get(BasePreco, id_base)
     if not obj or obj.sub_base != sub_base_user:
         raise HTTPException(status_code=404, detail="Não encontrado")
+    from models import BaseRepasseFechamento
+
+    tem_repasse = db.scalar(
+        select(Saida.id_saida)
+        .where(Saida.sub_base == sub_base_user, Saida.repasse_base_id == int(id_base))
+        .limit(1)
+    )
+    tem_fechamento_repasse = db.scalar(
+        select(BaseRepasseFechamento.id_fechamento)
+        .where(
+            BaseRepasseFechamento.sub_base == sub_base_user,
+            BaseRepasseFechamento.id_base == int(id_base),
+        )
+        .limit(1)
+    )
+    if tem_repasse is not None or tem_fechamento_repasse is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Esta base tem volume ou fechamento de repasse e não pode ser excluída.",
+        )
     db.delete(obj)
     db.commit()
     return

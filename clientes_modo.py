@@ -45,6 +45,10 @@ def owner_trabalha_com_bases(owner: Optional[Owner]) -> bool:
     return clientes_modo_do_owner(owner) in ("bases", "ambos")
 
 
+def owner_trabalha_com_ambos(owner: Optional[Owner]) -> bool:
+    return clientes_modo_do_owner(owner) == "ambos"
+
+
 def aplicar_clientes_modo(owner: Owner, value: Optional[str] = None) -> str:
     modo = normalizar_clientes_modo(
         value if value is not None else getattr(owner, "clientes_modo", None),

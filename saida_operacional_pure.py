@@ -15,6 +15,7 @@ EVENTOS_ATRIBUICAO_VALIDOS = {
     "nova_saida_mesmo_entregador",
     "lancar_avulso",
     "leitura_saida",
+    "enviado_para_base",
 }
 
 EVENTOS_REATRIBUICAO = {
@@ -55,6 +56,7 @@ EVENTOS_UI_ULTIMA_ACAO = {
     "rota_preparada",
     "hub_copia_envio",
     "hub_transferencia_recebida",
+    "enviado_para_base",
 }
 
 ROTULOS_ACAO = {
@@ -107,6 +109,7 @@ ROTULOS_ACAO = {
     "saida_confirmada": "Confirmou início da entrega",
     "saida_removida_antes_confirmacao": "Removeu antes de começar entrega",
     "nova_saida_mesmo_entregador": "Pacote incluído em novo lote de saída",
+    "enviado_para_base": "Enviado para a base",
     "transferencia_solicitada": "Solicitou transferência do pedido",
     "transferencia_recusada": "Recusou transferência do pedido",
     "transferencia_cancelada": "Cancelou solicitação de transferência",
@@ -154,6 +157,7 @@ ROTULOS_SITUACAO = {
     "COLETADO": "Coletado",
     "AGUARDANDO_COLETA": "Aguardando coleta",
     "ENVIADO_SUB_BASE": "Enviado à sub-base",
+    "ENVIADO_PARA_BASE": "Enviado para a base",
     "RECEBIDO_TRANSPORTADORA": "Recebido da transportadora",
 }
 

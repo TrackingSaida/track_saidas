@@ -30,6 +30,7 @@ STATUS_SAIDAS_COBRANCA = (
     "em_rota",
     "entregue",
     "ausente",
+    "enviado_para_base",
 )
 STATUS_CANCELADOS = ("cancelado", "cancelada")
 

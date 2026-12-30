@@ -216,6 +216,7 @@ from auth import router as auth_router
 from saidas_routes import router as saidas_router, pedidos_router
 from owner_routes import router as owners_router
 from base import router as base_router
+from base_repasse_routes import router as base_repasse_router
 from coletas import router as coletas_router
 from coleta_operacional_routes import router as coleta_operacional_router
 from base_fechamento_routes import router as base_fechamento_router
@@ -303,6 +304,7 @@ app.include_router(mobile_telemetry_router, prefix=API_PREFIX)
 app.include_router(upload_router, prefix=API_PREFIX)
 app.include_router(owners_router, prefix=API_PREFIX)
 app.include_router(base_router, prefix=API_PREFIX)
+app.include_router(base_repasse_router, prefix=API_PREFIX)
 app.include_router(signup_router, prefix=API_PREFIX)
 app.include_router(motoboy_convite_public_router, prefix=API_PREFIX)
 app.include_router(motoboy_convite_admin_router, prefix=API_PREFIX)
