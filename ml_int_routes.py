@@ -120,6 +120,29 @@ def ml_int_callback(
     """Troca code por token, grava ml_conexoes com sub_base = state, redireciona para sucesso."""
     if not ML_REDIRECT_URI_INT:
         raise HTTPException(500, "ML_REDIRECT_URI não configurado.")
+
+    onboarding_ctx = None
+    from seller_onboarding_oauth import (
+        eh_state_onboarding,
+        resolver_state_onboarding,
+        url_retorno_invalido,
+        url_retorno_onboarding,
+        vincular_ml_onboarding,
+    )
+
+    if eh_state_onboarding(state):
+        try:
+            onboarding_ctx = resolver_state_onboarding(db, state)
+        except ValueError:
+            return RedirectResponse(url=url_retorno_invalido(db, state))
+        if onboarding_ctx is None or not (onboarding_ctx.sub_base or "").strip():
+            return RedirectResponse(url=url_retorno_invalido(db, state))
+        sub_base_value = onboarding_ctx.sub_base
+    else:
+        sub_base_value = _normalize_sub_base(state)
+        if eh_state_onboarding(sub_base_value):
+            return RedirectResponse(url=url_retorno_invalido(db, state))
+
     try:
         token_data = exchange_code_for_token(code, ML_REDIRECT_URI_INT)
     except requests.HTTPError as e:
@@ -134,23 +157,6 @@ def ml_int_callback(
     success_page = f"{base_url}/autenticacao-sucesso.html"
 
     expires_at = datetime.utcnow() + timedelta(seconds=expires_in)
-    onboarding_ctx = None
-    from seller_onboarding_oauth import (
-        eh_state_onboarding,
-        resolver_state_onboarding,
-        url_onboarding,
-        url_onboarding_invalido,
-        vincular_ml_onboarding,
-    )
-
-    if eh_state_onboarding(state):
-        try:
-            onboarding_ctx = resolver_state_onboarding(db, state)
-        except ValueError:
-            return RedirectResponse(url=url_onboarding_invalido())
-        sub_base_value = onboarding_ctx.sub_base if onboarding_ctx else ""
-    else:
-        sub_base_value = _normalize_sub_base(state)
     nickname = (user_me.get("nickname") or "").strip()
     ja_autenticado = False
     from seller_minimo_service import cobertura_conflita_ml, ml_ja_autenticado
@@ -159,7 +165,7 @@ def ml_int_callback(
     if sub_base_value and cobertura_conflita_ml(db, int(user_id_ml), sub_base_value):
         if onboarding_ctx is not None:
             return RedirectResponse(
-                url=url_onboarding(onboarding_ctx.token, ml="erro", motivo="cobertura")
+                url=url_retorno_onboarding(onboarding_ctx, ml="erro", motivo="cobertura")
             )
         return RedirectResponse(
             url=f"{base_url}/tracking-autenticacao.html?ml=erro&motivo=cobertura"
@@ -183,8 +189,11 @@ def ml_int_callback(
         params = ["ml=ok"]
         if sub_base_value:
             params.append("sub_base=" + quote(sub_base_value, safe=""))
-        if nome_fantasia:
-            params.append("nome_fantasia=" + quote(nome_fantasia, safe=""))
+        from seller_onboarding_oauth import nome_operacao_exibivel
+
+        nome_ok = nome_operacao_exibivel(nome_fantasia)
+        if nome_ok:
+            params.append("nome_fantasia=" + quote(nome_ok, safe=""))
         if nickname:
             params.append("seller_name=" + quote(nickname, safe=""))
         params.append("v=2")
@@ -237,11 +246,20 @@ def ml_int_callback(
             for orfa in orfas:
                 db.delete(orfa)
             db.commit()
+        from seller_onboarding_oauth import uso_token_do_ctx
+
+        uso_token_do_ctx(onboarding_ctx)
+        db.add(onboarding_ctx.uso)
+        db.commit()
         if vinculado and ja_autenticado:
             return RedirectResponse(
-                url=url_onboarding(onboarding_ctx.token, ml="ok", ja="1")
+                url=url_retorno_onboarding(onboarding_ctx, ml="ok", ja="1")
             )
-        return RedirectResponse(url=url_onboarding(onboarding_ctx.token, ml="ok" if vinculado else "erro"))
+        return RedirectResponse(
+            url=url_retorno_onboarding(onboarding_ctx, ml="ok" if vinculado else "erro")
+        )
+    if eh_state_onboarding(state) or eh_state_onboarding(sub_base_value):
+        return RedirectResponse(url=url_retorno_invalido(db, state))
     return RedirectResponse(url=success_url())
 
 

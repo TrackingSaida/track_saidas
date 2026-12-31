@@ -16,6 +16,16 @@ MSG_COBERTURA_SOBREPOSTA = (
 )
 
 
+def nome_placeholder_seller(base: Optional[BasePreco]) -> bool:
+    if base is None:
+        return True
+    nome = (getattr(base, "base", None) or "").strip()
+    if not nome:
+        return True
+    id_base = getattr(base, "id_base", None)
+    return bool(id_base) and nome == f"Seller {int(id_base)}"
+
+
 def nome_exibicao_seller(
     base: Optional[BasePreco],
     *,
@@ -24,7 +34,7 @@ def nome_exibicao_seller(
     canal_id: Optional[int] = None,
 ) -> str:
     nome = ((getattr(base, "base", None) or "") if base is not None else "").strip()
-    if nome:
+    if nome and not nome_placeholder_seller(base):
         return nome
     nick = (nickname or "").strip()
     if nick:
@@ -160,7 +170,7 @@ def garantir_seller_minimo(
         if row is not None:
             if not row.ativo:
                 row.ativo = True
-            if not (row.base or "").strip() and nome:
+            if nome_placeholder_seller(row) and nome:
                 row.base = nome
             return row
         raise ValueError("Seller não encontrado nesta sub_base.")
@@ -170,7 +180,7 @@ def garantir_seller_minimo(
     if existente is not None:
         if not existente.ativo:
             existente.ativo = True
-        if not (existente.base or "").strip() and nome:
+        if nome_placeholder_seller(existente) and nome:
             existente.base = nome
         return existente
     row = BasePreco(

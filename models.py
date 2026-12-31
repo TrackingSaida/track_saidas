@@ -299,6 +299,10 @@ class SellerConviteUso(Base):
     ml_autorizado = Column(Boolean, nullable=False, server_default=text("false"))
     shopee_autorizado = Column(Boolean, nullable=False, server_default=text("false"))
     portal_criado = Column(Boolean, nullable=False, server_default=text("false"))
+    cadastro_em = Column(DateTime(timezone=False), nullable=True)
+    dados_pulado = Column(Boolean, nullable=False, server_default=text("false"))
+    portal_pulado = Column(Boolean, nullable=False, server_default=text("false"))
+    cep_informado = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=False), nullable=False, server_default=func.now())
 
 

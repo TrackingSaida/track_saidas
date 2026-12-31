@@ -44,16 +44,85 @@ def frontend_base() -> str:
     return (os.getenv("ML_AFTER_CALLBACK", "https://tracking-saidas.com.br/") or "").rstrip("/")
 
 
-def url_onboarding(token: str, **params: str) -> str:
+def uso_token_do_ctx(ctx: OnboardingOAuth) -> str:
+    uso = ctx.uso
+    tk = (getattr(uso, "uso_token", None) or "").strip()
+    if not tk:
+        tk = secrets.token_urlsafe(24)
+        uso.uso_token = tk
+    return tk
+
+
+def url_onboarding(token: str, uso_token: Optional[str] = None, **params: str) -> str:
     q = ["c=" + quote(token, safe="")]
+    uso = (uso_token or "").strip()
+    if uso:
+        q.append("u=" + quote(uso, safe=""))
     for k, v in params.items():
         if v:
             q.append(f"{k}=" + quote(str(v), safe=""))
     return frontend_base() + "/onboarding-seller.html?" + "&".join(q)
 
 
+def url_retorno_onboarding(ctx: OnboardingOAuth, **params: str) -> str:
+    return url_onboarding(ctx.token, uso_token=uso_token_do_ctx(ctx), **params)
+
+
 def url_onboarding_invalido() -> str:
     return frontend_base() + "/onboarding-seller.html?erro=link"
+
+
+def url_retorno_invalido(db: Session, state: Optional[str]) -> str:
+    """Devolve o convite original quando o state sc1. não puder seguir o fluxo."""
+    st = (state or "").strip()
+    token = None
+    uso_token = None
+    if eh_state_onboarding(st):
+        uso = db.scalar(select(SellerConviteUso).where(SellerConviteUso.oauth_state == st))
+        convite = None
+        if uso is not None:
+            convite = db.get(SellerConvite, int(uso.convite_id))
+            uso_token = (uso.uso_token or "").strip() or None
+        if convite is None:
+            convite = db.scalar(select(SellerConvite).where(SellerConvite.oauth_state == st))
+        if convite is not None:
+            token = (convite.token or "").strip() or None
+    if token:
+        return url_onboarding(token, uso_token=uso_token, erro="link")
+    return url_onboarding_invalido()
+
+
+def aplicar_cep_pendente(db: Session, ctx: OnboardingOAuth) -> None:
+    cep = (getattr(ctx.uso, "cep_informado", None) or "").strip()
+    if not cep or not ctx.id_base:
+        return
+    from seller_convite_routes import _owner_da_sub_base, _upsert_dados
+
+    owner = _owner_da_sub_base(db, ctx.sub_base)
+    if owner is None:
+        return
+    _upsert_dados(
+        db,
+        owner,
+        int(ctx.id_base),
+        {
+            "cnpj": "",
+            "cep": cep,
+            "rua": "",
+            "numero": "",
+            "complemento": "",
+            "bairro": "",
+            "cidade": "",
+            "estado": "",
+        },
+    )
+
+
+def nome_operacao_exibivel(valor: Optional[str]) -> Optional[str]:
+    nome = (valor or "").strip()
+    if not nome or eh_state_onboarding(nome):
+        return None
+    return nome
 
 
 def resolver_state_onboarding(db: Session, state: Optional[str]) -> Optional[OnboardingOAuth]:
@@ -138,6 +207,7 @@ def vincular_ml_onboarding(
         )
         ctx.id_base = int(base.id_base)
         ctx.uso.id_base = ctx.id_base
+    aplicar_cep_pendente(db, ctx)
     conflito = (
         db.query(MLConexao)
         .filter(
@@ -163,7 +233,6 @@ def vincular_ml_onboarding(
         c.id_base = ctx.id_base
         c.atualizado_em = agora
     ctx.uso.ml_autorizado = True
-    ctx.uso.oauth_state = None
     db.add(ctx.uso)
     db.commit()
     return True
@@ -200,6 +269,7 @@ def vincular_shopee_onboarding(
         )
         ctx.id_base = int(base.id_base)
         ctx.uso.id_base = ctx.id_base
+    aplicar_cep_pendente(db, ctx)
     conflito = (
         db.query(ShopeeToken)
         .filter(
@@ -223,7 +293,6 @@ def vincular_shopee_onboarding(
     for tk in tokens:
         tk.id_base = ctx.id_base
     ctx.uso.shopee_autorizado = True
-    ctx.uso.oauth_state = None
     db.add(ctx.uso)
     db.commit()
     return True

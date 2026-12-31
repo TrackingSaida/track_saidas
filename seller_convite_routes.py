@@ -262,11 +262,23 @@ def _progresso(
     return {
         "aceite": bool(uso and uso.aceite_privacidade_em),
         "cobertura": bool(uso and getattr(uso, "cobertura_confirmada_em", None)),
-        "cadastro": dados is not None,
+        "cadastro": cadastro_progresso(uso, dados),
         "ml": bool(uso and uso.ml_autorizado),
         "shopee": bool(uso and uso.shopee_autorizado),
-        "portal": bool((uso and uso.portal_criado) or portal),
+        "portal": bool((uso and (uso.portal_criado or getattr(uso, "portal_pulado", False))) or portal),
     }
+
+
+def cadastro_progresso(uso: Optional[SellerConviteUso], dados: Optional[BaseSellerDados]) -> bool:
+    """CEP sozinho, gravado na cobertura, não conclui a etapa Dados."""
+    if uso is not None and (getattr(uso, "cadastro_em", None) or getattr(uso, "dados_pulado", False)):
+        return True
+    if dados is None:
+        return False
+    return any(
+        (getattr(dados, campo, None) or "").strip()
+        for campo in ("cnpj", "rua", "numero", "complemento", "bairro", "cidade", "estado")
+    )
 
 
 def _dados_out(dados: Optional[BaseSellerDados], base: Optional[BasePreco]) -> Optional[dict]:
@@ -303,6 +315,7 @@ class CadastroSellerIn(BaseModel):
     aceite_privacidade: Optional[bool] = None
     website: Optional[str] = None
     uso_token: Optional[str] = None
+    pular: Optional[bool] = None
 
 
 class AceiteIn(BaseModel):
@@ -313,6 +326,8 @@ class AceiteIn(BaseModel):
 
 class CoberturaConfirmIn(BaseModel):
     uso_token: Optional[str] = None
+    pular: Optional[bool] = None
+    cep: Optional[str] = None
 
 
 class OauthIn(BaseModel):
@@ -324,6 +339,7 @@ class PortalSenhaIn(BaseModel):
     senha: Optional[str] = None
     confirmar_senha: Optional[str] = None
     uso_token: Optional[str] = None
+    pular: Optional[bool] = None
 
 
 def validar_cadastro(body: CadastroSellerIn) -> dict[str, str]:
@@ -455,6 +471,25 @@ def _marcar_lojas_locais(db: Session, convite: SellerConvite, uso: SellerConvite
         uso.ml_autorizado = True
     if locais["shopee"]:
         uso.shopee_autorizado = True
+    cep = (getattr(uso, "cep_informado", None) or "").strip()
+    if cep and id_base:
+        owner = _owner_da_sub_base(db, convite.sub_base)
+        if owner is not None:
+            _upsert_dados(
+                db,
+                owner,
+                int(id_base),
+                {
+                    "cnpj": "",
+                    "cep": cep,
+                    "rua": "",
+                    "numero": "",
+                    "complemento": "",
+                    "bairro": "",
+                    "cidade": "",
+                    "estado": "",
+                },
+            )
 
 
 def _criar_uso(
@@ -545,12 +580,38 @@ def consultar_convite(
         progresso["ml"] = True
     if sessao and locais["shopee"]:
         progresso["shopee"] = True
+    from seller_minimo_service import nome_placeholder_seller
+
+    nome_seller = None
+    if base and (sessao or convite.tipo != "seller") and not nome_placeholder_seller(base):
+        nome_seller = (base.base or "").strip() or None
+    dados_pub = None
+    if sessao or convite.tipo != "seller":
+        dados_pub = _dados_out(dados, base)
+        cep_pendente = (getattr(uso, "cep_informado", None) or "").strip() if uso is not None else ""
+        if cep_pendente:
+            if dados_pub is None:
+                dados_pub = _dados_out(None, base) or {
+                    "nome": "",
+                    "cnpj": "",
+                    "cep": "",
+                    "rua": "",
+                    "numero": "",
+                    "complemento": "",
+                    "bairro": "",
+                    "cidade": "",
+                    "estado": "",
+                }
+            if not (dados_pub.get("cep") or "").strip():
+                dados_pub["cep"] = cep_pendente
+            if dados_pub.get("nome") and nome_placeholder_seller(base):
+                dados_pub["nome"] = ""
     return {
         "valido": True,
         "tipo": convite.tipo,
         "nome_owner": nome_exibicao_owner(owner),
-        "seller_nome": ((base.base or "").strip() or None) if (base and (sessao or convite.tipo != "seller")) else None,
-        "dados": _dados_out(dados, base) if sessao or convite.tipo != "seller" else None,
+        "seller_nome": nome_seller,
+        "dados": dados_pub,
         "progresso": progresso,
         "uso_token": uso_token,
         "cobertura": _cobertura_publica(db, convite.sub_base),
@@ -613,6 +674,32 @@ def registrar_aceite(
     return {"ok": True, "uso_token": uso.uso_token, "progresso": _progresso(db, convite, uso)}
 
 
+def _salvar_cep_loja(db: Session, convite: SellerConvite, owner: Owner, uso: SellerConviteUso, cep: str) -> None:
+    id_base = _id_base_fluxo(convite, uso)
+    if id_base is None:
+        uso.cep_informado = cep
+        return
+    base = _seller_da_sub(db, convite.sub_base, int(id_base))
+    if base is None:
+        raise HTTPException(410, MENSAGEM_CONVITE_INVALIDO["invalido"])
+    _upsert_dados(
+        db,
+        owner,
+        int(id_base),
+        {
+            "cnpj": "",
+            "cep": cep,
+            "rua": "",
+            "numero": "",
+            "complemento": "",
+            "bairro": "",
+            "cidade": "",
+            "estado": "",
+        },
+    )
+    uso.cep_informado = cep
+
+
 @public_router.post("/convite-seller/{token}/cobertura")
 def confirmar_cobertura(token: str, body: CoberturaConfirmIn, db: Session = Depends(get_db)):
     convite = _carregar_convite(db, token)
@@ -621,8 +708,20 @@ def confirmar_cobertura(token: str, body: CoberturaConfirmIn, db: Session = Depe
     _exigir_fluxo(db, convite, owner, uso)
     if uso is None or not uso.aceite_privacidade_em:
         raise HTTPException(422, "Aceite a Política de Privacidade para continuar.")
+    cobertura = _cobertura_publica(db, convite.sub_base)
+    if body.pular and not cobertura.get("ilimitada"):
+        raise HTTPException(422, "Confirme a área de cobertura desta operação para continuar.")
+    cep = only_digits(body.cep)
+    if cep and not is_cep_valido(cep):
+        raise field_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "cep", "Informe um CEP com 8 números.")
+    if cep and not cobertura.get("ilimitada"):
+        raise HTTPException(422, "A cobertura desta operação já está definida. Confirme a área para continuar.")
     uso.cobertura_confirmada_em = _now()
     try:
+        if cep:
+            if owner is None:
+                raise HTTPException(422, "Não foi possível salvar o CEP da loja.")
+            _salvar_cep_loja(db, convite, owner, uso, cep)
         _marcar_lojas_locais(db, convite, uso)
     except HTTPException:
         db.rollback()
@@ -635,7 +734,7 @@ def confirmar_cobertura(token: str, body: CoberturaConfirmIn, db: Session = Depe
         "ok": True,
         "uso_token": token_uso,
         "progresso": _progresso(db, convite, uso),
-        "cobertura": _cobertura_publica(db, convite.sub_base),
+        "cobertura": cobertura,
         "loja_ja_autenticada": bool(locais["ml"] or locais["shopee"]),
     }
 
@@ -647,10 +746,11 @@ def concluir_cadastro(
     request: Request,
     db: Session = Depends(get_db),
 ):
-    dados = validar_cadastro(body)
+    pular = bool(body.pular)
+    dados = None if pular else validar_cadastro(body)
     if (body.website or "").strip():
         logger.warning("Honeypot preenchido no convite de seller; cadastro ignorado.")
-        return {"ok": True, "nome": dados["nome"]}
+        return {"ok": True, "nome": (dados or {}).get("nome") or ""}
 
     ip = _client_ip(request)
     try:
@@ -671,6 +771,13 @@ def concluir_cadastro(
         base = _seller_da_sub(db, convite.sub_base, int(id_base))
         if base is None:
             raise field_error(status.HTTP_410_GONE, None, MENSAGEM_CONVITE_INVALIDO["invalido"])
+        if pular:
+            uso.dados_pulado = True
+            uso.id_base = int(base.id_base)
+            _garantir_uso_token(uso)
+            db.commit()
+            db.refresh(uso)
+            return {"ok": True, "nome": (base.base or "").strip(), "uso_token": uso.uso_token, "progresso": {"cadastro": True}}
         if dados["nome"] and (base.base or "").strip() != dados["nome"]:
             dup = db.scalar(
                 select(BasePreco).where(
@@ -691,6 +798,8 @@ def concluir_cadastro(
             base.ativo = True
         _upsert_dados(db, owner, int(base.id_base), dados)
         uso.id_base = int(base.id_base)
+        uso.cadastro_em = _now()
+        uso.dados_pulado = False
         _garantir_uso_token(uso)
         db.commit()
         db.refresh(uso)
@@ -745,13 +854,15 @@ def iniciar_oauth(token: str, body: OauthIn, db: Session = Depends(get_db)):
 
 @public_router.post("/convite-seller/{token}/portal")
 def criar_senha_portal(token: str, body: PortalSenhaIn, db: Session = Depends(get_db)):
+    pular = bool(body.pular)
     senha = body.senha or ""
-    if not 8 <= len(senha) <= 72:
-        raise field_error(422, "senha", "A senha precisa ter de 8 a 72 caracteres.")
-    if senha_trivial(senha):
-        raise field_error(422, "senha", "Escolha uma senha mais difícil de adivinhar.")
-    if senha != (body.confirmar_senha or ""):
-        raise field_error(422, "confirmar_senha", "As senhas não são iguais.")
+    if not pular:
+        if not 8 <= len(senha) <= 72:
+            raise field_error(422, "senha", "A senha precisa ter de 8 a 72 caracteres.")
+        if senha_trivial(senha):
+            raise field_error(422, "senha", "Escolha uma senha mais difícil de adivinhar.")
+        if senha != (body.confirmar_senha or ""):
+            raise field_error(422, "confirmar_senha", "As senhas não são iguais.")
 
     convite = _carregar_convite(db, token)
     owner = _owner_da_sub_base(db, convite.sub_base) if convite else None
@@ -764,8 +875,16 @@ def criar_senha_portal(token: str, body: PortalSenhaIn, db: Session = Depends(ge
         raise HTTPException(422, "Confirme a área de cobertura desta operação para continuar.")
     if not (uso.ml_autorizado or uso.shopee_autorizado):
         raise HTTPException(422, "Autentique a loja antes de criar a senha do portal.")
+    dados = db.scalar(select(BaseSellerDados).where(BaseSellerDados.base_id == int(id_base)).limit(1))
+    if not cadastro_progresso(uso, dados):
+        raise HTTPException(422, "Complete ou pule os dados complementares antes do portal.")
     if (getattr(owner, "tipo_owner", None) or "").strip().lower() != "base":
         raise HTTPException(403, "Portal de etiquetas disponível apenas para operação do tipo Base.")
+    if pular:
+        uso.portal_pulado = True
+        db.commit()
+        db.refresh(uso)
+        return {"ok": True, "uso_token": uso.uso_token, "progresso": _progresso(db, convite, uso)}
     if uso.portal_criado:
         raise HTTPException(409, "A senha do portal já foi criada neste link. Entre pelo portal.")
     base = _seller_da_sub(db, convite.sub_base, int(id_base))

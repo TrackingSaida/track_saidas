@@ -279,6 +279,28 @@ def shopee_callback(
 ):
     host, partner_id, partner_key, _, env = _get_shopee_config()
 
+    onboarding_ctx = None
+    from seller_onboarding_oauth import (
+        eh_state_onboarding,
+        resolver_state_onboarding,
+        url_retorno_invalido,
+        url_retorno_onboarding,
+        vincular_shopee_onboarding,
+    )
+
+    if eh_state_onboarding(state):
+        try:
+            onboarding_ctx = resolver_state_onboarding(db, state)
+        except ValueError:
+            return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
+        if onboarding_ctx is None or not (onboarding_ctx.sub_base or "").strip():
+            return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
+        sub_base_val = onboarding_ctx.sub_base
+    else:
+        sub_base_val = (state or "").strip() or None
+        if eh_state_onboarding(sub_base_val):
+            return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
+
     path = "/api/v2/auth/token/get"
     timestamp = int(time.time())
 
@@ -331,24 +353,6 @@ def shopee_callback(
     if expires_in:
         expires_at = datetime.utcnow() + timedelta(seconds=int(expires_in))
 
-    onboarding_ctx = None
-    from seller_onboarding_oauth import (
-        eh_state_onboarding,
-        resolver_state_onboarding,
-        url_onboarding,
-        url_onboarding_invalido,
-        vincular_shopee_onboarding,
-    )
-
-    if eh_state_onboarding(state):
-        try:
-            onboarding_ctx = resolver_state_onboarding(db, state)
-        except ValueError:
-            return RedirectResponse(url=url_onboarding_invalido(), status_code=302)
-        sub_base_val = onboarding_ctx.sub_base if onboarding_ctx else None
-    else:
-        sub_base_val = (state or "").strip() or None
-
     ja_autenticado = False
     if shop_id:
         from seller_minimo_service import cobertura_conflita_shopee, shopee_ja_autenticado
@@ -357,7 +361,7 @@ def shopee_callback(
         if (sub_base_val or "") and cobertura_conflita_shopee(db, int(shop_id), sub_base_val or ""):
             if onboarding_ctx is not None:
                 return RedirectResponse(
-                    url=url_onboarding(onboarding_ctx.token, shopee="erro", motivo="cobertura"),
+                    url=url_retorno_onboarding(onboarding_ctx, shopee="erro", motivo="cobertura"),
                     status_code=302,
                 )
             frontend_base = (os.getenv("ML_AFTER_CALLBACK", "https://tracking-saidas.com.br/") or "").rstrip("/")
@@ -428,13 +432,16 @@ def shopee_callback(
     frontend_base = (os.getenv("ML_AFTER_CALLBACK", "https://tracking-saidas.com.br/") or "").rstrip("/")
     success_page = f"{frontend_base}/autenticacao-sucesso.html"
     params = ["shopee=ok"]
-    if sub_base_val:
+    from seller_onboarding_oauth import eh_state_onboarding as _eh_sc1
+    from seller_onboarding_oauth import nome_operacao_exibivel
+
+    if sub_base_val and not _eh_sc1(sub_base_val):
         params.append("sub_base=" + quote(sub_base_val, safe=""))
         owner = db.scalar(select(Owner).where(Owner.sub_base == sub_base_val))
         if owner:
-            nome_fantasia = (getattr(owner, "nome_fantasia", None) or "").strip()
-            if nome_fantasia:
-                params.append("nome_fantasia=" + quote(nome_fantasia, safe=""))
+            nome_ok = nome_operacao_exibivel(getattr(owner, "nome_fantasia", None))
+            if nome_ok:
+                params.append("nome_fantasia=" + quote(nome_ok, safe=""))
     params.append("_t=" + str(int(time.time())))
     success_url = success_page + "?" + "&".join(params)
     if onboarding_ctx is not None:
@@ -457,15 +464,22 @@ def shopee_callback(
             for orfa in orfas:
                 db.delete(orfa)
             db.commit()
+        from seller_onboarding_oauth import uso_token_do_ctx
+
+        uso_token_do_ctx(onboarding_ctx)
+        db.add(onboarding_ctx.uso)
+        db.commit()
         if vinculado and ja_autenticado:
             return RedirectResponse(
-                url=url_onboarding(onboarding_ctx.token, shopee="ok", ja="1"),
+                url=url_retorno_onboarding(onboarding_ctx, shopee="ok", ja="1"),
                 status_code=302,
             )
         return RedirectResponse(
-            url=url_onboarding(onboarding_ctx.token, shopee="ok" if vinculado else "erro"),
+            url=url_retorno_onboarding(onboarding_ctx, shopee="ok" if vinculado else "erro"),
             status_code=302,
         )
+    if eh_state_onboarding(state) or eh_state_onboarding(sub_base_val):
+        return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
     return RedirectResponse(url=success_url, status_code=302)
 
 

@@ -1,5 +1,16 @@
 # Migrações
 
+## seller_onboarding_progresso.sql
+
+**Obrigatória antes** do deploy deste ajuste do onboarding do seller.
+Aditiva e idempotente. Adiciona `cadastro_em`, `dados_pulado`, `portal_pulado` e `cep_informado`
+em `seller_convite_uso`. Sem ela a API pode responder **500** ao consultar o convite, porque o modelo já lê as colunas novas.
+Não aplicar no banco compartilhado de homologação/produção.
+
+```bash
+psql "$DATABASE_URL" -f migrations/seller_onboarding_progresso.sql
+```
+
 ## base_parceira_repasse.sql
 
 **Obrigatória antes** do deploy da base parceira no modo Ambos.
