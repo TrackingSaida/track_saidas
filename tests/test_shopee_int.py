@@ -116,18 +116,17 @@ def _envio(sn, codigo, cep, nome="Maria Silva"):
 
 
 @patch("cobertura_cep_service.list_prefixos_ativos", return_value=[])
-@patch("seller_minimo_service.garantir_seller_minimo")
+@patch("seller_minimo_service.vincular_shopee_apos_autenticacao", return_value=9)
 @patch("shopee_int_service.listar_pedidos_pendentes")
-def test_sync_importa_loja_sem_vinculo_manual(mock_listar, mock_minimo, _prefixos):
+def test_sync_importa_loja_sem_vinculo_manual(mock_listar, mock_vinculo, _prefixos):
     token = MagicMock(shop_id=99, shop_name="Loja", id_base=None)
-    mock_minimo.return_value = MagicMock(id_base=9, base=None)
-    db = _db_com_tokens([token], None)
+    db = _db_com_tokens([token], MagicMock(id_base=9, base=None))
     mock_listar.return_value = {"erros": [], "envios": []}
 
     out = sync_envios_sub_base(db, "BASE")
 
     mock_listar.assert_called_once()
-    mock_minimo.assert_called_once()
+    mock_vinculo.assert_called_once()
     assert out["sellers"][0]["motivo"] is None
     assert out["sellers"][0]["base_nome"] == "Loja"
 

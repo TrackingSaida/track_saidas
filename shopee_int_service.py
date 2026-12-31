@@ -306,7 +306,7 @@ def sync_envios_sub_base(
         }
         sellers.append(seller)
 
-        from seller_minimo_service import garantir_seller_minimo, nome_exibicao_seller
+        from seller_minimo_service import nome_exibicao_seller, vincular_shopee_apos_autenticacao
 
         base_row = None
         if token.id_base is not None:
@@ -315,18 +315,23 @@ def sync_envios_sub_base(
             )
         if base_row is None:
             try:
-                base_row = garantir_seller_minimo(
+                id_base = vincular_shopee_apos_autenticacao(
                     db,
                     sub_base,
-                    canal="shopee",
-                    canal_id=int(token.shop_id),
+                    int(token.shop_id),
                     nickname=token.shop_name,
                 )
-                token.id_base = int(base_row.id_base)
-                seller["id_base"] = int(base_row.id_base)
-                from base_parceira_service import desmarcar_se_autenticou
-
-                desmarcar_se_autenticou(db, base_row)
+                if not id_base:
+                    seller["motivo"] = "sem_vinculo"
+                    continue
+                token.id_base = int(id_base)
+                seller["id_base"] = int(id_base)
+                base_row = db.scalar(
+                    select(BasePreco).where(BasePreco.id_base == int(id_base), BasePreco.sub_base == sub_base)
+                )
+                if base_row is None:
+                    seller["motivo"] = "sem_vinculo"
+                    continue
                 db.flush()
             except Exception:
                 seller["motivo"] = "sem_vinculo"

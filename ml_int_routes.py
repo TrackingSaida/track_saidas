@@ -159,16 +159,26 @@ def ml_int_callback(
     expires_at = datetime.utcnow() + timedelta(seconds=expires_in)
     nickname = (user_me.get("nickname") or "").strip()
     ja_autenticado = False
-    from seller_minimo_service import cobertura_conflita_ml, ml_ja_autenticado
+    from seller_minimo_service import cobertura_conflita_ml, detalhe_conflito_loja, ml_ja_autenticado
 
     ja_autenticado = bool(ml_ja_autenticado(db, int(user_id_ml)))
     if sub_base_value and cobertura_conflita_ml(db, int(user_id_ml), sub_base_value):
+        detalhe = detalhe_conflito_loja(
+            db, sub_base_value, canal="ml", canal_id=int(user_id_ml), nickname=nickname
+        ) or {}
+        loja = detalhe.get("loja") or nickname or f"Mercado Livre {int(user_id_ml)}"
+        areas = detalhe.get("areas") or ""
         if onboarding_ctx is not None:
             return RedirectResponse(
-                url=url_retorno_onboarding(onboarding_ctx, ml="erro", motivo="cobertura")
+                url=url_retorno_onboarding(
+                    onboarding_ctx, ml="erro", motivo="cobertura", loja=loja, areas=areas
+                )
             )
         return RedirectResponse(
-            url=f"{base_url}/tracking-autenticacao.html?ml=erro&motivo=cobertura"
+            url=(
+                f"{base_url}/tracking-autenticacao.html?ml=erro&motivo=cobertura"
+                f"&loja={quote(loja, safe='')}&areas={quote(areas, safe='')}"
+            )
         )
 
     # Nome fantasia do owner para exibir na página de sucesso (prioridade sobre sub_base)
@@ -224,6 +234,23 @@ def ml_int_callback(
 
     replicar_tokens_ml(db, int(user_id_ml), access_token, refresh_token, expires_at)
     db.commit()
+    id_base_hub = None
+    if (
+        onboarding_ctx is None
+        and sub_base_value
+        and not eh_state_onboarding(state)
+        and not eh_state_onboarding(sub_base_value)
+    ):
+        try:
+            from seller_minimo_service import vincular_ml_apos_autenticacao
+
+            id_base_hub = vincular_ml_apos_autenticacao(
+                db, sub_base_value, int(user_id_ml), nickname=nickname
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            id_base_hub = None
     try:
         from hub_accounts_service import registrar_oauth_ml
 
@@ -235,6 +262,7 @@ def ml_int_callback(
             refresh_token=refresh_token,
             expires_at=expires_at,
             nickname=nickname,
+            id_base=id_base_hub,
         )
         db.commit()
     except Exception:
@@ -258,6 +286,23 @@ def ml_int_callback(
                 for orfa in orfas:
                     db.delete(orfa)
                 db.commit()
+        elif onboarding_ctx.id_base:
+            try:
+                from hub_accounts_service import registrar_oauth_ml
+
+                registrar_oauth_ml(
+                    db,
+                    user_id_ml=int(user_id_ml),
+                    sub_base=sub_base_value,
+                    access_token=access_token,
+                    refresh_token=refresh_token,
+                    expires_at=expires_at,
+                    nickname=nickname,
+                    id_base=int(onboarding_ctx.id_base),
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
         from seller_onboarding_oauth import uso_token_do_ctx
 
         uso_token_do_ctx(onboarding_ctx)

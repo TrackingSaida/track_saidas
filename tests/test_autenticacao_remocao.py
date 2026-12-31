@@ -90,7 +90,9 @@ def test_tela_autenticacao_tem_remover():
     ajuda = (WEB / "assets" / "js" / "pages" / "page-help.js").read_text(encoding="utf-8")
     ml = (ROOT / "ml_int_routes.py").read_text(encoding="utf-8")
     shopee = (ROOT / "shopee_routes.py").read_text(encoding="utf-8")
-    assert "tracking-autenticacao.js?v=2" in html
+    assert "tracking-autenticacao.js?v=4" in html
+    assert "textoConflitoCobertura" in js
+    assert "Áreas em conflito" in js
     assert "Remover autenticação" in js
     assert 'method: "DELETE"' in js
     assert "Não associado" in js

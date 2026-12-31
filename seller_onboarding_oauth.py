@@ -205,6 +205,8 @@ def vincular_ml_onboarding(
         base = garantir_seller_minimo(
             db, ctx.sub_base, canal="ml", canal_id=int(user_id_ml), nickname=nickname
         )
+        if bool(getattr(base, "entrega_pedidos", False)):
+            return False
         ctx.id_base = int(base.id_base)
         ctx.uso.id_base = ctx.id_base
     aplicar_cep_pendente(db, ctx)
@@ -268,6 +270,8 @@ def vincular_shopee_onboarding(
         base = garantir_seller_minimo(
             db, ctx.sub_base, canal="shopee", canal_id=int(shop_id), nickname=nickname
         )
+        if bool(getattr(base, "entrega_pedidos", False)):
+            return False
         ctx.id_base = int(base.id_base)
         ctx.uso.id_base = ctx.id_base
     aplicar_cep_pendente(db, ctx)

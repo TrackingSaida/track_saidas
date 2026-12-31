@@ -981,7 +981,7 @@ def sync_envios_sub_base(
         }
         sellers.append(seller)
 
-        from seller_minimo_service import garantir_seller_minimo, nome_exibicao_seller
+        from seller_minimo_service import nome_exibicao_seller, vincular_ml_apos_autenticacao
 
         base_row = None
         if conexao.id_base is not None:
@@ -993,15 +993,26 @@ def sync_envios_sub_base(
             )
         if base_row is None:
             try:
-                base_row = garantir_seller_minimo(
+                id_base = vincular_ml_apos_autenticacao(
                     db,
                     sub_base,
-                    canal="ml",
-                    canal_id=int(conexao.user_id_ml),
+                    int(conexao.user_id_ml),
                     nickname=conexao.user_nickname_ml,
                 )
-                conexao.id_base = int(base_row.id_base)
-                seller["id_base"] = int(base_row.id_base)
+                if not id_base:
+                    seller["motivo"] = "sem_vinculo"
+                    continue
+                conexao.id_base = int(id_base)
+                seller["id_base"] = int(id_base)
+                base_row = db.scalar(
+                    select(BasePreco).where(
+                        BasePreco.id_base == int(id_base),
+                        BasePreco.sub_base == sub_base,
+                    )
+                )
+                if base_row is None:
+                    seller["motivo"] = "sem_vinculo"
+                    continue
                 db.flush()
             except Exception:
                 seller["motivo"] = "sem_vinculo"

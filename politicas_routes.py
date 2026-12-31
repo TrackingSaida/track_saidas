@@ -411,12 +411,12 @@ def patch_politicas(
         elif cob.prefixos is not None:
             replace_prefixos(db, sub_base, cob.prefixos)
         if altera_area:
-            from seller_minimo_service import MSG_COBERTURA_SOBREPOSTA, cobertura_atual_conflita_com_outras
+            from seller_minimo_service import cobertura_atual_conflita_com_outras, mensagem_conflito_cobertura_operacao
 
             db.flush()
             if cobertura_atual_conflita_com_outras(db, sub_base):
                 db.rollback()
-                raise HTTPException(409, MSG_COBERTURA_SOBREPOSTA)
+                raise HTTPException(409, mensagem_conflito_cobertura_operacao(db, sub_base))
         if cob.limite_diario_default is not None:
             owner.etiqueta_limite_diario_default = int(cob.limite_diario_default)
         if cob.expiracao_dias is not None:

@@ -171,7 +171,7 @@ def test_wizard_tem_voltar_avancar_e_pular_cobertura():
     assert "Autentique pelo menos uma loja para continuar." in js
     assert "if (!token)" in js
     assert "Não foi possível concluir a autenticação da loja." in js
-    assert 'onboarding-seller.js?v=11' in html
+    assert 'onboarding-seller.js?v=12' in html
     assert 'id="obCoberturaMapaWrap"' in html
     assert 'id="obMapaRegioesLista"' in html
     assert 'id="obCoberturaCep"' not in html
@@ -211,7 +211,7 @@ def test_pagina_cobertura_e_resumo_em_politicas():
     assert 'li.textContent = "CEP " + p' not in politicas_js
     assert "Prefixos de fallback" in cobertura
     assert "Testar CEP" in cobertura
-    assert "tracking-cobertura.init.js?v=2" in cobertura
+    assert "tracking-cobertura.init.js?v=3" in cobertura
     assert "tracking-politicas-gerais.init.v2.js?v=3.6" in politicas
     ajuda = (WEB / "assets" / "js" / "pages" / "page-help.js").read_text(encoding="utf-8")
     assert '"tracking-cobertura.html"' in ajuda

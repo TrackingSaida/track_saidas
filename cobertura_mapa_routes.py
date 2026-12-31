@@ -51,12 +51,12 @@ def post_marcar(
     owner = require_owner_trabalha_sellers(db, current_user)
     sub_base = (owner.sub_base or "").strip()
     out = marcar_regiao(db, sub_base, body.codigo)
-    from seller_minimo_service import MSG_COBERTURA_SOBREPOSTA, cobertura_atual_conflita_com_outras
+    from seller_minimo_service import cobertura_atual_conflita_com_outras, mensagem_conflito_cobertura_operacao
 
     db.flush()
     if cobertura_atual_conflita_com_outras(db, sub_base):
         db.rollback()
-        raise HTTPException(409, MSG_COBERTURA_SOBREPOSTA)
+        raise HTTPException(409, mensagem_conflito_cobertura_operacao(db, sub_base))
     db.commit()
     return out
 
@@ -78,11 +78,11 @@ def post_desmarcar(
         body.codigo,
         confirmar_manuais=bool(body.confirmar_manuais),
     )
-    from seller_minimo_service import MSG_COBERTURA_SOBREPOSTA, cobertura_atual_conflita_com_outras
+    from seller_minimo_service import cobertura_atual_conflita_com_outras, mensagem_conflito_cobertura_operacao
 
     db.flush()
     if cobertura_atual_conflita_com_outras(db, sub_base):
         db.rollback()
-        raise HTTPException(409, MSG_COBERTURA_SOBREPOSTA)
+        raise HTTPException(409, mensagem_conflito_cobertura_operacao(db, sub_base))
     db.commit()
     return out

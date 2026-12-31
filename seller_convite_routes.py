@@ -499,7 +499,7 @@ def _codigos_regioes(valores: Optional[list[str]]) -> list[str]:
 def _gravar_regioes_cobertura(db: Session, sub_base: str, regioes: list[str]) -> None:
     from cobertura_mapa_catalogo import catalogo_por_codigo
     from cobertura_mapa_service import marcar_regiao
-    from seller_minimo_service import MSG_COBERTURA_SOBREPOSTA, cobertura_atual_conflita_com_outras
+    from seller_minimo_service import cobertura_atual_conflita_com_outras, mensagem_conflito_cobertura_operacao
 
     if not regioes:
         raise HTTPException(422, "Marque as áreas que a loja atende, ou pule esta etapa.")
@@ -512,7 +512,7 @@ def _gravar_regioes_cobertura(db: Session, sub_base: str, regioes: list[str]) ->
     for codigo in regioes:
         marcar_regiao(db, sub_base, codigo)
     if cobertura_atual_conflita_com_outras(db, sub_base):
-        raise HTTPException(409, MSG_COBERTURA_SOBREPOSTA)
+        raise HTTPException(409, mensagem_conflito_cobertura_operacao(db, sub_base))
 
 
 def _lojas_locais(db: Session, sub_base: str, id_base: Optional[int]) -> dict[str, Any]:
@@ -530,17 +530,23 @@ def _lojas_locais(db: Session, sub_base: str, id_base: Optional[int]) -> dict[st
 
 def _marcar_lojas_locais(db: Session, convite: SellerConvite, uso: SellerConviteUso) -> None:
     from seller_minimo_service import (
-        MSG_COBERTURA_SOBREPOSTA,
         cobertura_conflita_ml,
         cobertura_conflita_shopee,
+        mensagem_conflito_loja,
     )
 
     id_base = _id_base_fluxo(convite, uso)
     locais = _lojas_locais(db, convite.sub_base, id_base)
     if locais["ml_id"] and cobertura_conflita_ml(db, int(locais["ml_id"]), convite.sub_base):
-        raise HTTPException(409, MSG_COBERTURA_SOBREPOSTA)
+        raise HTTPException(
+            409,
+            mensagem_conflito_loja(db, convite.sub_base, canal="ml", canal_id=int(locais["ml_id"])),
+        )
     if locais["shopee_id"] and cobertura_conflita_shopee(db, int(locais["shopee_id"]), convite.sub_base):
-        raise HTTPException(409, MSG_COBERTURA_SOBREPOSTA)
+        raise HTTPException(
+            409,
+            mensagem_conflito_loja(db, convite.sub_base, canal="shopee", canal_id=int(locais["shopee_id"])),
+        )
     if locais["ml"]:
         uso.ml_autorizado = True
     if locais["shopee"]:

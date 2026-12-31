@@ -355,18 +355,37 @@ def shopee_callback(
 
     ja_autenticado = False
     if shop_id:
-        from seller_minimo_service import cobertura_conflita_shopee, shopee_ja_autenticado
+        from seller_minimo_service import cobertura_conflita_shopee, detalhe_conflito_loja, shopee_ja_autenticado
 
         ja_autenticado = bool(shopee_ja_autenticado(db, int(shop_id)))
         if (sub_base_val or "") and cobertura_conflita_shopee(db, int(shop_id), sub_base_val or ""):
+            shop_name = _fetch_shop_name(host, partner_id, partner_key, int(shop_id), access_token)
+            detalhe = detalhe_conflito_loja(
+                db,
+                sub_base_val or "",
+                canal="shopee",
+                canal_id=int(shop_id),
+                nickname=shop_name,
+            ) or {}
+            loja = detalhe.get("loja") or shop_name or f"Shopee {int(shop_id)}"
+            areas = detalhe.get("areas") or ""
             if onboarding_ctx is not None:
                 return RedirectResponse(
-                    url=url_retorno_onboarding(onboarding_ctx, shopee="erro", motivo="cobertura"),
+                    url=url_retorno_onboarding(
+                        onboarding_ctx,
+                        shopee="erro",
+                        motivo="cobertura",
+                        loja=loja,
+                        areas=areas,
+                    ),
                     status_code=302,
                 )
             frontend_base = (os.getenv("ML_AFTER_CALLBACK", "https://tracking-saidas.com.br/") or "").rstrip("/")
             return RedirectResponse(
-                url=f"{frontend_base}/tracking-autenticacao.html?shopee=erro&motivo=cobertura",
+                url=(
+                    f"{frontend_base}/tracking-autenticacao.html?shopee=erro&motivo=cobertura"
+                    f"&loja={quote(loja, safe='')}&areas={quote(areas, safe='')}"
+                ),
                 status_code=302,
             )
         if onboarding_ctx is None and (sub_base_val or ""):
@@ -428,6 +447,23 @@ def shopee_callback(
     if shop_name:
         record.shop_name = shop_name
         db.commit()
+
+    if onboarding_ctx is None and sub_base_val:
+        from seller_onboarding_oauth import eh_state_onboarding as _eh_sc1_bind
+
+        if not _eh_sc1_bind(state) and not _eh_sc1_bind(sub_base_val):
+            try:
+                from seller_minimo_service import vincular_shopee_apos_autenticacao
+
+                vincular_shopee_apos_autenticacao(
+                    db,
+                    sub_base_val,
+                    int(shop_id),
+                    nickname=getattr(record, "shop_name", None) or shop_name,
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
 
     frontend_base = (os.getenv("ML_AFTER_CALLBACK", "https://tracking-saidas.com.br/") or "").rstrip("/")
     success_page = f"{frontend_base}/autenticacao-sucesso.html"
