@@ -259,12 +259,13 @@ def _progresso(
             )
         )
         portal = bool(access) and not bool(getattr(access, "must_change_password", True))
+    locais = _lojas_locais(db, convite.sub_base, id_base) if uso is not None else {"ml": False, "shopee": False}
     return {
         "aceite": bool(uso and uso.aceite_privacidade_em),
         "cobertura": bool(uso and getattr(uso, "cobertura_confirmada_em", None)),
         "cadastro": cadastro_progresso(uso, dados),
-        "ml": bool(uso and uso.ml_autorizado),
-        "shopee": bool(uso and uso.shopee_autorizado),
+        "ml": bool(locais["ml"]),
+        "shopee": bool(locais["shopee"]),
         "portal": bool((uso and (uso.portal_criado or getattr(uso, "portal_pulado", False))) or portal),
     }
 
@@ -328,6 +329,7 @@ class CoberturaConfirmIn(BaseModel):
     uso_token: Optional[str] = None
     pular: Optional[bool] = None
     cep: Optional[str] = None
+    regioes: Optional[list[str]] = None
 
 
 class OauthIn(BaseModel):
@@ -434,11 +436,83 @@ def _cobertura_publica(db: Session, sub_base: str) -> dict[str, Any]:
 
     estrutura = listar_cobertura_estruturada(db, sub_base)
     prefixos = list_prefixos_ativos(db, sub_base)
-    return {
-        "modo": estrutura.get("modo") or ("ilimitado" if not prefixos else "prefixos"),
+    ilimitada = not bool(prefixos)
+    out: dict[str, Any] = {
+        "modo": estrutura.get("modo") or ("ilimitado" if ilimitada else "prefixos"),
         "prefixos": prefixos,
-        "ilimitada": not bool(prefixos),
+        "ilimitada": ilimitada,
     }
+    if not ilimitada:
+        from cobertura_mapa_catalogo import catalogo_por_nome, catalogo_regioes
+
+        ordem_catalogo = {item["nome"]: idx for idx, item in enumerate(catalogo_regioes())}
+        regioes_pub = []
+        for idx, reg in enumerate(estrutura.get("regioes") or []):
+            nome = (reg.get("nome") or "").strip()
+            if not nome:
+                continue
+            item = {"nome": nome, "bairros": [], "grupo": ""}
+            cat = catalogo_por_nome(nome)
+            if cat is not None:
+                item["grupo"] = cat.get("grupo") or ""
+                item["bairros"] = list(cat.get("bairros") or [])
+            pos = ordem_catalogo.get(nome)
+            regioes_pub.append((0 if pos is not None else 1, pos if pos is not None else idx, item))
+        regioes_pub.sort(key=lambda row: (row[0], row[1]))
+        out["regioes"] = [row[2] for row in regioes_pub]
+        out["prefixos_sem_regiao"] = list(estrutura.get("prefixos_sem_regiao") or [])
+    if ilimitada:
+        from cobertura_mapa_service import listar_mapa
+
+        mapa = listar_mapa(db, sub_base)
+        out["mapa"] = {
+            "regioes": [
+                {
+                    "codigo": item.get("codigo"),
+                    "nome": item.get("nome"),
+                    "municipio": item.get("municipio"),
+                    "grupo": item.get("grupo"),
+                    "prefixos": item.get("prefixos") or [],
+                    "bairros": item.get("bairros") or [],
+                    "svg_x": item.get("svg_x"),
+                    "svg_y": item.get("svg_y"),
+                    "svg_w": item.get("svg_w"),
+                    "svg_h": item.get("svg_h"),
+                    "salvavel": bool(item.get("salvavel")),
+                    "marcado": bool(item.get("marcado")),
+                }
+                for item in mapa.get("regioes") or []
+            ]
+        }
+    return out
+
+
+def _codigos_regioes(valores: Optional[list[str]]) -> list[str]:
+    out: list[str] = []
+    for bruto in valores or []:
+        codigo = str(bruto or "").strip()
+        if codigo and codigo not in out:
+            out.append(codigo)
+    return out
+
+
+def _gravar_regioes_cobertura(db: Session, sub_base: str, regioes: list[str]) -> None:
+    from cobertura_mapa_catalogo import catalogo_por_codigo
+    from cobertura_mapa_service import marcar_regiao
+    from seller_minimo_service import MSG_COBERTURA_SOBREPOSTA, cobertura_atual_conflita_com_outras
+
+    if not regioes:
+        raise HTTPException(422, "Marque as áreas que a loja atende, ou pule esta etapa.")
+    for codigo in regioes:
+        item = catalogo_por_codigo(codigo)
+        if item is None:
+            raise HTTPException(422, "Região do mapa não encontrada.")
+        if not item.get("salvavel"):
+            raise HTTPException(422, "Esta área ainda não tem prefixo de CEP no ROTEVO.")
+    for codigo in regioes:
+        marcar_regiao(db, sub_base, codigo)
+    if cobertura_atual_conflita_com_outras(db, sub_base):
+        raise HTTPException(409, MSG_COBERTURA_SOBREPOSTA)
 
 
 def _lojas_locais(db: Session, sub_base: str, id_base: Optional[int]) -> dict[str, Any]:
@@ -568,8 +642,11 @@ def consultar_convite(
         if base:
             dados = db.scalar(select(BaseSellerDados).where(BaseSellerDados.base_id == int(base.id_base)).limit(1))
     uso_token = None
+    cobertura = _cobertura_publica(db, convite.sub_base)
     if uso is not None:
         uso_token = _garantir_uso_token(uso)
+        db.commit()
+    elif cobertura.get("mapa"):
         db.commit()
     sessao = uso is not None
     locais = {"ml": False, "shopee": False}
@@ -614,7 +691,7 @@ def consultar_convite(
         "dados": dados_pub,
         "progresso": progresso,
         "uso_token": uso_token,
-        "cobertura": _cobertura_publica(db, convite.sub_base),
+        "cobertura": cobertura,
         "loja_ja_autenticada": bool(sessao and (locais["ml"] or locais["shopee"])),
         "canais_autenticados": {"ml": bool(sessao and locais["ml"]), "shopee": bool(sessao and locais["shopee"])},
         "portal_disponivel": (getattr(owner, "tipo_owner", None) or "").strip().lower() == "base",
@@ -702,8 +779,10 @@ def _salvar_cep_loja(db: Session, convite: SellerConvite, owner: Owner, uso: Sel
 
 @public_router.post("/convite-seller/{token}/cobertura")
 def confirmar_cobertura(token: str, body: CoberturaConfirmIn, db: Session = Depends(get_db)):
-    convite = _carregar_convite(db, token)
+    convite = _carregar_convite(db, token, travar=True)
     owner = _owner_da_sub_base(db, convite.sub_base) if convite else None
+    if owner is not None:
+        db.scalar(select(Owner).where(Owner.id_owner == owner.id_owner).with_for_update())
     uso = _uso_do_fluxo(db, convite, body.uso_token) if convite else None
     _exigir_fluxo(db, convite, owner, uso)
     if uso is None or not uso.aceite_privacidade_em:
@@ -712,16 +791,15 @@ def confirmar_cobertura(token: str, body: CoberturaConfirmIn, db: Session = Depe
     if body.pular and not cobertura.get("ilimitada"):
         raise HTTPException(422, "Confirme a área de cobertura desta operação para continuar.")
     cep = only_digits(body.cep)
-    if cep and not is_cep_valido(cep):
-        raise field_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "cep", "Informe um CEP com 8 números.")
-    if cep and not cobertura.get("ilimitada"):
-        raise HTTPException(422, "A cobertura desta operação já está definida. Confirme a área para continuar.")
+    if cep:
+        raise HTTPException(422, "Marque as áreas que a loja atende. O CEP não é pedido nesta etapa.")
+    regioes = _codigos_regioes(body.regioes)
+    if regioes and not cobertura.get("ilimitada"):
+        regioes = []
     uso.cobertura_confirmada_em = _now()
     try:
-        if cep:
-            if owner is None:
-                raise HTTPException(422, "Não foi possível salvar o CEP da loja.")
-            _salvar_cep_loja(db, convite, owner, uso, cep)
+        if not body.pular and cobertura.get("ilimitada"):
+            _gravar_regioes_cobertura(db, convite.sub_base, regioes)
         _marcar_lojas_locais(db, convite, uso)
     except HTTPException:
         db.rollback()
@@ -734,7 +812,7 @@ def confirmar_cobertura(token: str, body: CoberturaConfirmIn, db: Session = Depe
         "ok": True,
         "uso_token": token_uso,
         "progresso": _progresso(db, convite, uso),
-        "cobertura": cobertura,
+        "cobertura": _cobertura_publica(db, convite.sub_base),
         "loja_ja_autenticada": bool(locais["ml"] or locais["shopee"]),
     }
 
@@ -762,7 +840,8 @@ def concluir_cadastro(
             raise HTTPException(422, "Aceite a Política de Privacidade para continuar.")
         if not uso.cobertura_confirmada_em:
             raise HTTPException(422, "Confirme a área de cobertura desta operação para continuar.")
-        if not (uso.ml_autorizado or uso.shopee_autorizado):
+        locais = _lojas_locais(db, convite.sub_base, _id_base_fluxo(convite, uso))
+        if not (locais["ml"] or locais["shopee"]):
             raise HTTPException(422, "Autentique a loja antes de completar o cadastro.")
 
         id_base = _id_base_fluxo(convite, uso)
@@ -873,7 +952,8 @@ def criar_senha_portal(token: str, body: PortalSenhaIn, db: Session = Depends(ge
         raise HTTPException(422, "Autentique a loja antes de criar a senha do portal.")
     if not uso.cobertura_confirmada_em:
         raise HTTPException(422, "Confirme a área de cobertura desta operação para continuar.")
-    if not (uso.ml_autorizado or uso.shopee_autorizado):
+    locais_portal = _lojas_locais(db, convite.sub_base, id_base)
+    if not (locais_portal["ml"] or locais_portal["shopee"]):
         raise HTTPException(422, "Autentique a loja antes de criar a senha do portal.")
     dados = db.scalar(select(BaseSellerDados).where(BaseSellerDados.base_id == int(id_base)).limit(1))
     if not cadastro_progresso(uso, dados):

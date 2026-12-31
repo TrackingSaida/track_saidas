@@ -220,6 +220,7 @@ def vincular_ml_onboarding(
     if conflito is not None:
         db.rollback()
         return False
+    # Reaproveita a conexão desta sub_base, inclusive com id_base nulo. Não copia token de outro tenant.
     conexoes = (
         db.query(MLConexao)
         .filter(MLConexao.sub_base == ctx.sub_base, MLConexao.user_id_ml == user_id_ml)
@@ -282,6 +283,7 @@ def vincular_shopee_onboarding(
     if conflito is not None:
         db.rollback()
         return False
+    # Reaproveita a conexão desta sub_base, inclusive com id_base nulo. Não copia token de outro tenant.
     tokens = (
         db.query(ShopeeToken)
         .filter(ShopeeToken.sub_base == ctx.sub_base, ShopeeToken.shop_id == shop_id)

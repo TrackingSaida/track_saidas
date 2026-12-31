@@ -135,10 +135,10 @@ def test_nome_placeholder_cede_ao_nickname():
     assert nome_exibicao_seller(base, nickname="loja-ml") == "loja-ml"
 
 
-def test_cobertura_confirm_aceita_pular_e_cep():
-    body = CoberturaConfirmIn(uso_token="abc", pular=True, cep="01310-100")
+def test_cobertura_confirm_aceita_pular_e_regioes():
+    body = CoberturaConfirmIn(uso_token="abc", pular=True, regioes=["zona-central", "osasco-1"])
     assert body.pular is True
-    assert body.cep == "01310-100"
+    assert body.regioes == ["zona-central", "osasco-1"]
 
 
 def test_pagina_sucesso_nao_mostra_state_nem_decodifica_duas_vezes():
@@ -171,4 +171,47 @@ def test_wizard_tem_voltar_avancar_e_pular_cobertura():
     assert "Autentique pelo menos uma loja para continuar." in js
     assert "if (!token)" in js
     assert "Não foi possível concluir a autenticação da loja." in js
-    assert 'onboarding-seller.js?v=7' in html
+    assert 'onboarding-seller.js?v=11' in html
+    assert 'id="obCoberturaMapaWrap"' in html
+    assert 'id="obMapaRegioesLista"' in html
+    assert 'id="obCoberturaCep"' not in html
+    assert "Ver bairros" in js
+    assert "Cidade de São Paulo" in js
+    assert "Grande São Paulo" in js
+    assert "regioes:" in js
+    assert "cob.regioes" in js
+    assert "prefixos_sem_regiao" in js
+    assert "obCoberturaCep" not in js
+
+
+def test_pagina_cobertura_e_resumo_em_politicas():
+    politicas = (WEB / "tracking-politicas-gerais.html").read_text(encoding="utf-8")
+    politicas_js = (WEB / "assets" / "js" / "pages" / "tracking-politicas-gerais.init.v2.js").read_text(encoding="utf-8")
+    cobertura = (WEB / "tracking-cobertura.html").read_text(encoding="utf-8")
+    cobertura_js = (WEB / "assets" / "js" / "pages" / "tracking-cobertura.init.js").read_text(encoding="utf-8")
+    assert 'id="coberturaResumo"' in politicas
+    assert "Configurar área de cobertura" in politicas
+    assert 'id="mapaCoberturaLista"' not in politicas
+    assert 'id="btnAddRegiao"' not in politicas
+    assert "tracking-cobertura.html" in politicas
+    assert "expiracao_dias" in politicas_js
+    assert "regioes: getRegioesFromUi()" not in politicas_js
+    assert "cobertura-mapa/marcar" not in politicas_js
+    assert 'cobertura: {\n        expiracao_dias:' in politicas_js
+    assert 'id="mapaCoberturaLista"' in cobertura
+    assert "Ver bairros" in cobertura_js
+    assert "Cidade de São Paulo" in cobertura_js
+    assert "Grande São Paulo" in cobertura_js
+    assert "Salvar cobertura" in cobertura
+    assert "PATCH" in cobertura_js
+    assert "cargaOk" in cobertura_js
+    assert "faixaCobertaPorPrefixos" in cobertura_js
+    assert "travarEdicao" in cobertura_js
+    assert "faixaCobertaPorPrefixos" not in politicas_js
+    assert 'li.textContent = "CEP " + p' not in politicas_js
+    assert "Prefixos de fallback" in cobertura
+    assert "Testar CEP" in cobertura
+    assert "tracking-cobertura.init.js?v=2" in cobertura
+    assert "tracking-politicas-gerais.init.v2.js?v=3.6" in politicas
+    ajuda = (WEB / "assets" / "js" / "pages" / "page-help.js").read_text(encoding="utf-8")
+    assert '"tracking-cobertura.html"' in ajuda

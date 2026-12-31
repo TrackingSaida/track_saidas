@@ -116,7 +116,7 @@ def test_progresso_cadastro_nao_usa_apelido_do_canal():
     base = SimpleNamespace(id_base=9, base="Mercado Livre 123")
     progresso = _progresso(_Db(), convite, uso, base=base, dados=None)
     assert progresso["cadastro"] is False
-    assert progresso["ml"] is True
+    assert progresso["ml"] is False
 
 
 @patch("seller_minimo_service.list_prefixos_ativos")

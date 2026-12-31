@@ -8,32 +8,52 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from cobertura_cep_service import listar_cobertura_estruturada, normalize_prefixo
-from cobertura_mapa_catalogo import catalogo_por_codigo, catalogo_regioes
+from cobertura_mapa_catalogo import (
+    catalogo_por_codigo,
+    catalogo_regioes,
+    prefixo_coberto,
+    prefixos_se_sobrepoem,
+)
 from models import CoberturaCepPrefixo, CoberturaMapaRegiao, CoberturaRegiao
 
 
 def garantir_catalogo(db: Session) -> None:
-    existentes = {
-        (row.codigo or "").strip()
-        for row in db.scalars(select(CoberturaMapaRegiao)).all()
-    }
+    rows = list(db.scalars(select(CoberturaMapaRegiao)).all())
+    por_codigo = {(row.codigo or "").strip(): row for row in rows}
+    ativos = set()
     for item in catalogo_regioes():
-        if item["codigo"] in existentes:
-            continue
-        db.add(
-            CoberturaMapaRegiao(
-                codigo=item["codigo"],
-                nome=item["nome"],
-                municipio=item["municipio"],
-                grupo=item["grupo"],
-                prefixos=",".join(item["prefixos"]),
-                svg_x=item["svg_x"],
-                svg_y=item["svg_y"],
-                svg_w=item["svg_w"],
-                svg_h=item["svg_h"],
-                ativo=True,
+        codigo = item["codigo"]
+        ativos.add(codigo)
+        row = por_codigo.get(codigo)
+        prefixos = ",".join(item["prefixos"])
+        if row is None:
+            db.add(
+                CoberturaMapaRegiao(
+                    codigo=codigo,
+                    nome=item["nome"],
+                    municipio=item["municipio"],
+                    grupo=item["grupo"],
+                    prefixos=prefixos,
+                    svg_x=item["svg_x"],
+                    svg_y=item["svg_y"],
+                    svg_w=item["svg_w"],
+                    svg_h=item["svg_h"],
+                    ativo=True,
+                )
             )
-        )
+            continue
+        row.nome = item["nome"]
+        row.municipio = item["municipio"]
+        row.grupo = item["grupo"]
+        row.prefixos = prefixos
+        row.svg_x = item["svg_x"]
+        row.svg_y = item["svg_y"]
+        row.svg_w = item["svg_w"]
+        row.svg_h = item["svg_h"]
+        row.ativo = True
+    for row in rows:
+        if (row.codigo or "").strip() not in ativos:
+            row.ativo = False
     db.flush()
 
 
@@ -56,7 +76,7 @@ def listar_mapa(db: Session, sub_base: str) -> dict[str, Any]:
     regioes = []
     for item in catalogo_regioes():
         prefs = _prefixos_item(item)
-        marcado = bool(prefs) and all(p in atuais for p in prefs)
+        marcado = bool(prefs) and all(prefixo_coberto(p, atuais) for p in prefs)
         regioes.append({**item, "marcado": marcado})
     return {"regioes": regioes, "cobertura": estrutura}
 
@@ -78,22 +98,33 @@ def marcar_regiao(db: Session, sub_base: str, codigo: str) -> dict[str, Any]:
     if not item.get("salvavel") or not prefs:
         raise HTTPException(422, "Esta região ainda não tem prefixo de CEP no ROTEVO.")
     nome = item["nome"]
-    for p in prefs:
-        row = db.scalar(
+    atuais_rows = list(
+        db.scalars(
             select(CoberturaCepPrefixo).where(
                 CoberturaCepPrefixo.sub_base == sub_base,
-                CoberturaCepPrefixo.prefixo == p,
+                CoberturaCepPrefixo.ativo.is_(True),
             )
-        )
-        if row is None or not row.ativo or not row.id_regiao:
-            continue
-        outra = db.get(CoberturaRegiao, int(row.id_regiao))
-        nome_outra = (outra.nome if outra is not None else "").strip()
-        if nome_outra and nome_outra != nome:
-            raise HTTPException(
-                409,
-                f"O prefixo {p} já está na região {nome_outra}. Remova-o de lá antes de marcar {nome}.",
-            )
+        ).all()
+    )
+    for p in prefs:
+        for row in atuais_rows:
+            atual = normalize_prefixo(row.prefixo)
+            if not atual or not prefixos_se_sobrepoem(p, atual):
+                continue
+            if not row.id_regiao:
+                if atual != p:
+                    raise HTTPException(
+                        409,
+                        f"O prefixo {atual} já está na cobertura. Remova-o antes de marcar {nome}.",
+                    )
+                continue
+            outra = db.get(CoberturaRegiao, int(row.id_regiao))
+            nome_outra = (outra.nome if outra is not None else "").strip()
+            if nome_outra and nome_outra != nome:
+                raise HTTPException(
+                    409,
+                    f"O prefixo {atual} já está na região {nome_outra}. Remova-o de lá antes de marcar {nome}.",
+                )
     reg = _regiao_por_nome(db, sub_base, nome)
     if reg is None:
         existentes = list(

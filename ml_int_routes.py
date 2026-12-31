@@ -200,6 +200,17 @@ def ml_int_callback(
         params.append("_t=" + str(int(time.time())))
         return success_page + "?" + "&".join(params)
 
+    conexao_ja_existia = False
+    if onboarding_ctx is not None and sub_base_value:
+        conexao_ja_existia = (
+            db.query(MLConexao)
+            .filter(
+                MLConexao.sub_base == sub_base_value,
+                MLConexao.user_id_ml == int(user_id_ml),
+            )
+            .first()
+            is not None
+        )
     _upsert_ml_conexao(
         db,
         user_id_ml=user_id_ml,
@@ -238,14 +249,15 @@ def ml_int_callback(
             db.rollback()
         if not vinculado:
             db.rollback()
-            orfas = (
-                db.query(MLConexao)
-                .filter(MLConexao.sub_base == sub_base_value, MLConexao.user_id_ml == int(user_id_ml), MLConexao.id_base.is_(None))
-                .all()
-            )
-            for orfa in orfas:
-                db.delete(orfa)
-            db.commit()
+            if not conexao_ja_existia:
+                orfas = (
+                    db.query(MLConexao)
+                    .filter(MLConexao.sub_base == sub_base_value, MLConexao.user_id_ml == int(user_id_ml), MLConexao.id_base.is_(None))
+                    .all()
+                )
+                for orfa in orfas:
+                    db.delete(orfa)
+                db.commit()
         from seller_onboarding_oauth import uso_token_do_ctx
 
         uso_token_do_ctx(onboarding_ctx)
@@ -406,6 +418,23 @@ def ml_int_vincular_seller(
         "id_base": body.id_base,
         "base_nome": base_row.base if base_row else None,
     }
+
+
+@router.delete("/sellers/{user_id_ml:int}")
+def ml_int_remover_autenticacao(
+    user_id_ml: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Remove a autenticação ML desta sub_base. Não apaga o seller nem outra operação."""
+    if user.role not in (0, 1):
+        raise HTTPException(403, "Acesso restrito a root e admin.")
+    from clientes_modo import exigir_staff_trabalha_sellers
+
+    exigir_staff_trabalha_sellers(db, user)
+    from autenticacao_conexao_service import remover_autenticacao_ml
+
+    return remover_autenticacao_ml(db, getattr(user, "sub_base", None), user_id_ml)
 
 
 # ---------- Volume pendente (auth) ----------

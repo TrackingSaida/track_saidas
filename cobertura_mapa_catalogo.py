@@ -1,52 +1,298 @@
-"""Catálogo ROTEVO do mapa: São Paulo capital e Grande São Paulo.
+"""Catálogo ROTEVO de cobertura: zonas do Flex em São Paulo e Grande São Paulo.
 
-Prefixos de 3 dígitos do CEP. Geometria SVG própria, sem mapa ou dados do Mercado Livre.
+Nomes e bairros seguem a página oficial de áreas do Envios Flex.
+Prefixos vêm das faixas de CEP dos Correios. Área partida usa prefixo mais longo
+para não gravar o mesmo bloco em duas zonas.
 """
 from __future__ import annotations
 
 from typing import Any
 
-# (codigo, nome, municipio, grupo, prefixos, x, y, w, h)
-_RAW: list[tuple[str, str, str, str, str, int, int, int, int]] = [
-    ("sp-centro", "Centro", "São Paulo", "capital", "010,011,013,015", 210, 118, 70, 36),
-    ("sp-norte", "Zona Norte", "São Paulo", "capital", "020,021,022,023,024,025,026,027,028,029", 200, 62, 90, 48),
-    ("sp-leste-1", "Zona Leste 1", "São Paulo", "capital", "030,031,032,033,034,035", 292, 108, 78, 36),
-    ("sp-leste-2", "Zona Leste 2", "São Paulo", "capital", "036,037,038,039,080,081,082,083,084", 292, 150, 88, 40),
-    ("sp-sul-1", "Zona Sul 1", "São Paulo", "capital", "040,041,042,043,044", 188, 162, 78, 36),
-    ("sp-sul-2", "Zona Sul 2", "São Paulo", "capital", "045,046,047,048,049", 188, 204, 78, 36),
-    ("sp-oeste", "Zona Oeste", "São Paulo", "capital", "050,051,052,053,054,055,056,057,058", 112, 118, 88, 44),
-    ("osasco", "Osasco", "Osasco", "grande_sp", "060,061,062", 78, 128, 52, 28),
-    ("carapicuiba", "Carapicuíba", "Carapicuíba", "grande_sp", "063", 42, 128, 52, 28),
-    ("barueri", "Barueri", "Barueri", "grande_sp", "064", 42, 92, 52, 28),
-    ("santana-parnaiba", "Santana de Parnaíba", "Santana de Parnaíba", "grande_sp", "065", 8, 92, 70, 28),
-    ("jandira", "Jandira e região", "Jandira", "grande_sp", "066", 8, 128, 70, 28),
-    ("cotia", "Cotia", "Cotia", "grande_sp", "067", 42, 164, 52, 28),
-    ("embu", "Embu das Artes e Taboão", "Embu das Artes", "grande_sp", "068", 42, 200, 70, 28),
-    ("itapecerica", "Itapecerica da Serra", "Itapecerica da Serra", "grande_sp", "069", 42, 236, 78, 28),
-    ("guarulhos", "Guarulhos", "Guarulhos", "grande_sp", "070,071,072", 250, 18, 78, 32),
-    ("aruja", "Arujá", "Arujá", "grande_sp", "074", 336, 18, 52, 28),
-    ("santa-isabel", "Santa Isabel", "Santa Isabel", "grande_sp", "075", 336, 52, 62, 28),
-    ("mairipora", "Mairiporã", "Mairiporã", "grande_sp", "076", 168, 18, 70, 28),
-    ("caieiras", "Caieiras", "Caieiras", "grande_sp", "077", 96, 18, 64, 28),
-    ("franco-rocha", "Franco da Rocha", "Franco da Rocha", "grande_sp", "078", 96, 52, 78, 28),
-    ("francisco-morato", "Francisco Morato", "Francisco Morato", "grande_sp", "079", 8, 52, 80, 28),
-    ("ferraz", "Ferraz de Vasconcelos", "Ferraz de Vasconcelos", "grande_sp", "085", 384, 108, 78, 28),
-    ("suzano", "Suzano", "Suzano", "grande_sp", "086", 384, 142, 62, 28),
-    ("itaqua", "Itaquaquecetuba", "Itaquaquecetuba", "grande_sp", "087", 384, 176, 78, 28),
-    ("mogi", "Mogi das Cruzes", "Mogi das Cruzes", "grande_sp", "088", 384, 210, 78, 28),
-    ("santo-andre", "Santo André", "Santo André", "grande_sp", "090,091,092", 250, 248, 70, 32),
-    ("maua", "Mauá", "Mauá", "grande_sp", "093", 328, 248, 52, 28),
-    ("ribeirao-pires", "Ribeirão Pires", "Ribeirão Pires", "grande_sp", "094", 328, 282, 70, 28),
-    ("sao-caetano", "São Caetano do Sul", "São Caetano do Sul", "grande_sp", "095", 250, 286, 70, 28),
-    ("sao-bernardo", "São Bernardo do Campo", "São Bernardo do Campo", "grande_sp", "096,097,098", 168, 248, 74, 36),
-    ("diadema", "Diadema", "Diadema", "grande_sp", "099", 168, 290, 62, 28),
+# (codigo, nome, municipio, grupo, prefixos, bairros)
+_RAW: list[tuple[str, str, str, str, str, tuple[str, ...]]] = [
+    (
+        "zona-central",
+        "Zona Central",
+        "São Paulo",
+        "capital",
+        "010,011,012,013,014,015",
+        (
+            "Barra Funda",
+            "Bela Vista",
+            "Bom Retiro",
+            "Cambuci",
+            "Consolação",
+            "Jardim Paulista",
+            "Liberdade",
+            "República",
+            "Santa Cecília",
+            "Sé",
+        ),
+    ),
+    (
+        "zona-norte-1",
+        "Zona Norte 1",
+        "São Paulo",
+        "capital",
+        "020,021,022",
+        ("Jaçana", "Santana", "Tucuruvi", "Vila Maria", "Vila Guilherme", "Vila Medeiros"),
+    ),
+    (
+        "zona-norte-2",
+        "Zona Norte 2",
+        "São Paulo",
+        "capital",
+        "024,025,026,027",
+        ("Cachoeirinha", "Casa Verde", "Limão", "Mandaqui"),
+    ),
+    (
+        "zona-norte-3",
+        "Zona Norte 3",
+        "São Paulo",
+        "capital",
+        "029,051",
+        ("Freguesia do O", "Pirituba"),
+    ),
+    (
+        "zona-sul-1",
+        "Zona Sul 1",
+        "São Paulo",
+        "capital",
+        "040,041,045",
+        ("Itaim Bibi", "Moema", "Saude", "Vila Mariana"),
+    ),
+    (
+        "zona-sul-2",
+        "Zona Sul 2",
+        "São Paulo",
+        "capital",
+        "042",
+        ("Cursino", "Ipiranga", "Sacomã"),
+    ),
+    (
+        "zona-sul-3",
+        "Zona Sul 3",
+        "São Paulo",
+        "capital",
+        "043,044,046,047",
+        (
+            "Campo Belo",
+            "Campo Grande",
+            "Cidade Ademar",
+            "Jabaquara",
+            "Jardim São Luis",
+            "Santo Amaro",
+            "Socorro",
+        ),
+    ),
+    (
+        "zona-leste-1",
+        "Zona Leste 1",
+        "São Paulo",
+        "capital",
+        "030,031,033,034",
+        (
+            "Agua Rasa",
+            "Aricanduva",
+            "Belém",
+            "Brás",
+            "Carrao",
+            "Mooca",
+            "Pari",
+            "Tatuapé",
+            "Vila Formosa",
+        ),
+    ),
+    (
+        "zona-leste-2",
+        "Zona Leste 2",
+        "São Paulo",
+        "capital",
+        "032,039,083",
+        ("São Lucas", "Sapopemba", "São Mateus", "Vila Prudente"),
+    ),
+    (
+        "zona-leste-3",
+        "Zona Leste 3",
+        "São Paulo",
+        "capital",
+        "035,036,037",
+        (
+            "Artur Alvim",
+            "Cangaiba",
+            "Cidade Lider",
+            "Penha",
+            "Ponte Rasa",
+            "Vila Matilde",
+            "Vila Prudente",
+        ),
+    ),
+    (
+        "zona-leste-4",
+        "Zona Leste 4",
+        "São Paulo",
+        "capital",
+        "038,080,082",
+        (
+            "Ermelino Matarazzo",
+            "Itaquera",
+            "José Bonifácio",
+            "Parque Do Carmo",
+            "São Miguel Paulista",
+            "Vila Jacuí",
+        ),
+    ),
+    (
+        "zona-leste-5",
+        "Zona Leste 5",
+        "São Paulo",
+        "capital",
+        "081,084",
+        ("Guaianases", "Itaim Paulista", "Jardim Helena", "Lajeado", "Vila Curuçá"),
+    ),
+    (
+        "zona-oeste-1",
+        "Zona Oeste 1",
+        "São Paulo",
+        "capital",
+        "050,054",
+        ("Alto de Pinheiros", "Lapa", "Pinheiros", "Perdizes", "Vila Leopoldina"),
+    ),
+    (
+        "zona-oeste-2",
+        "Zona Oeste 2",
+        "São Paulo",
+        "capital",
+        "053,055",
+        ("Butantã", "Jaguaré", "Raposo Tavares", "Rio Pequeno"),
+    ),
+    (
+        "zona-oeste-3",
+        "Zona Oeste 3",
+        "São Paulo",
+        "capital",
+        "056,057",
+        ("Campo Limpo", "Morumbi", "Vila Andrade", "Vila Sonia"),
+    ),
+    ("barueri-1", "Barueri 1", "Barueri", "grande_sp", "0640,0641,0642,0643,0644", ()),
+    ("barueri-2", "Barueri 2", "Barueri", "grande_sp", "0645,0646,0647,0648,0649", ()),
+    ("capoao", "Capoão", "São Paulo", "grande_sp", "058", ()),
+    ("carapicuiba", "Carapicuíba", "Carapicuíba", "grande_sp", "063", ()),
+    ("cotia", "Cotia", "Cotia", "grande_sp", "", ()),
+    ("diadema", "Diadema", "Diadema", "grande_sp", "0990,0991,0992,0993,0994", ()),
+    ("diadema-2", "Diadema 2", "Diadema", "grande_sp", "0995,0996,0997,0998,0999", ()),
+    ("embu-1", "Embu das Artes 1", "Embu das Artes", "grande_sp", "0680,0681,0682", ()),
+    ("embu-2", "Embu das Artes 2", "Embu das Artes", "grande_sp", "0683,0684", ()),
+    ("guarulhos-1", "Guarulhos 1", "Guarulhos", "grande_sp", "070", ()),
+    ("guarulhos-2", "Guarulhos 2", "Guarulhos", "grande_sp", "071", ()),
+    ("guarulhos-3", "Guarulhos 3", "Guarulhos", "grande_sp", "072", ()),
+    ("guarulhos-4", "Guarulhos 4", "Guarulhos", "grande_sp", "073", ()),
+    ("interlagos-2", "Interlagos 2", "São Paulo", "grande_sp", "048,049", ()),
+    ("itaqua", "Itaquaquecetuba", "Itaquaquecetuba", "grande_sp", "0857,0858,0859", ()),
+    ("maua", "Maua", "Mauá", "grande_sp", "093", ()),
+    ("osasco-1", "Osasco 1", "Osasco", "grande_sp", "060", ()),
+    ("osasco-2", "Osasco 2", "Osasco", "grande_sp", "061", ()),
+    ("osasco-3", "Osasco 3", "Osasco", "grande_sp", "062", ()),
+    ("perus", "Perus", "São Paulo", "grande_sp", "0520,0521,0522,0523,0524", ()),
+    ("perus-norte", "Perus Norte", "São Paulo", "grande_sp", "0525,0526,0527,0528,0529", ()),
+    ("santo-andre-1", "Santo André 1", "Santo André", "grande_sp", "090", ()),
+    ("santo-andre-2", "Santo André 2", "Santo André", "grande_sp", "091", ()),
+    ("santo-andre-3", "Santo André 3", "Santo André", "grande_sp", "092", ()),
+    ("sao-bernardo-1", "São Bernardo 1", "São Bernardo do Campo", "grande_sp", "096,097", ()),
+    ("sao-bernardo-2", "São Bernardo 2", "São Bernardo do Campo", "grande_sp", "098", ()),
+    ("sao-caetano", "São Caetano", "São Caetano do Sul", "grande_sp", "095", ()),
+    ("taboao", "Taboão", "Taboão da Serra", "grande_sp", "0675,0676,0677,0678,0679", ()),
+    ("aruja", "Arujá", "Arujá", "grande_sp", "074", ()),
+    ("caieiras", "Caieiras", "Caieiras", "grande_sp", "0770,0771,0772,0773,0774", ()),
+    ("cajamar-jordanesia", "Cajamar Jordanesia", "Cajamar", "grande_sp", "0776", ()),
+    ("cajamar-sur", "Cajamar Sur", "Cajamar", "grande_sp", "0775,0777,0778,0779", ()),
+    (
+        "cotia-central",
+        "Cotia Central",
+        "Cotia",
+        "grande_sp",
+        "06700,06701,06702,06703,06704,06705,06706,06707",
+        (),
+    ),
+    (
+        "cotia-leste",
+        "Cotia Leste",
+        "Cotia",
+        "grande_sp",
+        "06708,06709,06710,06711,06712,06713,06714",
+        (),
+    ),
+    (
+        "cotia-norte",
+        "Cotia Norte",
+        "Cotia",
+        "grande_sp",
+        "06715,06716,06717,06718,06719,06720,06721",
+        (),
+    ),
+    (
+        "cotia-sudoeste",
+        "Cotia Sudoeste",
+        "Cotia",
+        "grande_sp",
+        "06722,06723,06724,06725,06726,06727,06728,06729",
+        (),
+    ),
+    ("itapevi-cotia", "Itapevi Cotia", "Itapevi", "grande_sp", "0665", ()),
+    ("jandira-cotia", "Jandira Cotia", "Jandira", "grande_sp", "0660,0661", ()),
+    (
+        "ferraz-poa",
+        "Ferraz de Vasconcelos Poá",
+        "Ferraz de Vasconcelos",
+        "grande_sp",
+        "0850,0851,0852,0853,0854,0855,0856",
+        (),
+    ),
+    ("francisco-morato", "Francisco Morato", "Francisco Morato", "grande_sp", "079", ()),
+    ("franco-rocha", "Franco da Rocha", "Franco da Rocha", "grande_sp", "078", ()),
+    ("itapevi-central", "Itapevi Central", "Itapevi", "grande_sp", "0666", ()),
+    ("itapevi-oeste", "Itapevi Oeste", "Itapevi", "grande_sp", "0667", ()),
+    ("itapevi-norte", "Itapevi Norte", "Itapevi", "grande_sp", "0668,0669", ()),
+    ("jandira-norte", "Jandira Norte", "Jandira", "grande_sp", "0662,0663,0664", ()),
+    ("mairipora-central", "Mairipora Central", "Mairiporã", "grande_sp", "0760,0761,0762,0763", ()),
+    ("mairipora-norte", "Mairipora Norte", "Mairiporã", "grande_sp", "0764,0765,0766", ()),
+    ("mairipora-sul", "Mairipora Sul", "Mairiporã", "grande_sp", "0767,0768,0769", ()),
+    ("mogi-central", "Mogi das Cruzes Central", "Mogi das Cruzes", "grande_sp", "087", ()),
+    (
+        "mogi-leste",
+        "Mogi das Cruzes Leste",
+        "Mogi das Cruzes",
+        "grande_sp",
+        "0880,0881,0882,0883,0884",
+        (),
+    ),
+    (
+        "mogi-suzano-norte",
+        "Mogi das Cruzes Suzano Norte",
+        "Mogi das Cruzes",
+        "grande_sp",
+        "0885,0886,0887,0888,0889",
+        (),
+    ),
+    ("parnaiba-leste", "Santana de Paranaiba Leste", "Santana de Parnaíba", "grande_sp", "0650,0651", ()),
+    ("parnaiba-central", "Santana de Paranaiba Central", "Santana de Parnaíba", "grande_sp", "0652,0653", ()),
+    ("parnaiba-oeste", "Santana de Paranaiba Oeste", "Santana de Parnaíba", "grande_sp", "0654", ()),
+    ("suzano-central", "Suzano Central", "Suzano", "grande_sp", "086", ()),
 ]
+
+
+def _prefixos(texto: str) -> list[str]:
+    return [p.strip() for p in (texto or "").split(",") if p.strip()]
+
+
+def _salvavel(prefixos: list[str]) -> bool:
+    return bool(prefixos) and all(p.isdigit() and 2 <= len(p) <= 8 for p in prefixos)
 
 
 def catalogo_regioes() -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for codigo, nome, municipio, grupo, prefixos, x, y, w, h in _RAW:
-        prefs = [p.strip() for p in prefixos.split(",") if p.strip()]
+    for codigo, nome, municipio, grupo, prefixos, bairros in _RAW:
+        prefs = _prefixos(prefixos)
         out.append(
             {
                 "codigo": codigo,
@@ -54,11 +300,12 @@ def catalogo_regioes() -> list[dict[str, Any]]:
                 "municipio": municipio,
                 "grupo": grupo,
                 "prefixos": prefs,
-                "svg_x": x,
-                "svg_y": y,
-                "svg_w": w,
-                "svg_h": h,
-                "salvavel": bool(prefs) and all(len(p) == 3 and p.isdigit() for p in prefs),
+                "bairros": list(bairros),
+                "svg_x": 0,
+                "svg_y": 0,
+                "svg_w": 0,
+                "svg_h": 0,
+                "salvavel": _salvavel(prefs),
             }
         )
     return out
@@ -70,3 +317,42 @@ def catalogo_por_codigo(codigo: str) -> dict[str, Any] | None:
         if item["codigo"] == chave:
             return item
     return None
+
+
+def catalogo_por_nome(nome: str) -> dict[str, Any] | None:
+    chave = (nome or "").strip()
+    if not chave:
+        return None
+    for item in catalogo_regioes():
+        if item["nome"] == chave:
+            return item
+    return None
+
+
+def prefixos_se_sobrepoem(a: str, b: str) -> bool:
+    esq = (a or "").strip()
+    dir_ = (b or "").strip()
+    if not esq or not dir_:
+        return False
+    return esq.startswith(dir_) or dir_.startswith(esq)
+
+
+def prefixo_coberto(prefixo: str, atuais: list[str] | set[str]) -> bool:
+    alvo = (prefixo or "").strip()
+    if not alvo:
+        return False
+    return any(alvo.startswith(atual) for atual in atuais if atual)
+
+
+def faixa_coberta_por_prefixos(prefixo: str, prefixos: list[str] | set[str]) -> bool:
+    """True quando todo CEP da faixa do prefixo já entra em algum prefixo informado."""
+    alvo = "".join(ch for ch in str(prefixo or "") if ch.isdigit())
+    atuais = ["".join(ch for ch in str(p or "") if ch.isdigit()) for p in prefixos or []]
+    atuais = [p for p in atuais if p]
+    if not alvo or not atuais:
+        return False
+    if any(alvo.startswith(p) for p in atuais):
+        return True
+    if len(alvo) >= 8:
+        return False
+    return all(faixa_coberta_por_prefixos(alvo + str(d), atuais) for d in range(10))

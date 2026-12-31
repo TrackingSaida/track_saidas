@@ -314,7 +314,7 @@ class CoberturaMapaRegiao(Base):
     nome = Column(Text, nullable=False)
     municipio = Column(Text, nullable=False)
     grupo = Column(Text, nullable=False)
-    prefixos = Column(Text, nullable=False)  # prefixos de 3 dígitos separados por vírgula
+    prefixos = Column(Text, nullable=False)  # prefixos de CEP separados por vírgula
     svg_x = Column(Integer, nullable=False, server_default=text("0"))
     svg_y = Column(Integer, nullable=False, server_default=text("0"))
     svg_w = Column(Integer, nullable=False, server_default=text("40"))

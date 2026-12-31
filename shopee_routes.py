@@ -456,14 +456,15 @@ def shopee_callback(
             db.rollback()
         if not vinculado:
             db.rollback()
-            orfas = (
-                db.query(ShopeeToken)
-                .filter(ShopeeToken.sub_base == sub_base_val, ShopeeToken.shop_id == int(shop_id), ShopeeToken.id_base.is_(None))
-                .all()
-            )
-            for orfa in orfas:
-                db.delete(orfa)
-            db.commit()
+            if existente is None:
+                orfas = (
+                    db.query(ShopeeToken)
+                    .filter(ShopeeToken.sub_base == sub_base_val, ShopeeToken.shop_id == int(shop_id), ShopeeToken.id_base.is_(None))
+                    .all()
+                )
+                for orfa in orfas:
+                    db.delete(orfa)
+                db.commit()
         from seller_onboarding_oauth import uso_token_do_ctx
 
         uso_token_do_ctx(onboarding_ctx)
@@ -738,6 +739,19 @@ def shopee_vincular_seller(
         desmarcar_se_autenticou(db, base_row)
     db.commit()
     return {"shop_id": shop_id, "id_base": body.id_base, "base_nome": base_row.base if base_row else None}
+
+
+@router.delete("/sellers/{shop_id:int}")
+def shopee_remover_autenticacao(
+    shop_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Remove a autenticação Shopee desta sub_base. Não apaga o seller nem outra operação."""
+    sub_base = _exigir_admin_sub_base(user, db)
+    from autenticacao_conexao_service import remover_autenticacao_shopee
+
+    return remover_autenticacao_shopee(db, sub_base, shop_id)
 
 
 # -------------------------------------------------

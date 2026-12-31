@@ -24,19 +24,33 @@ CNPJ_OK = "11222333000181"
 
 
 def test_catalogo_sp_grande_sp_prefixo_3_digitos():
+    from cobertura_mapa_catalogo import prefixos_se_sobrepoem
+
     regioes = catalogo_regioes()
-    assert regioes
+    assert len(regioes) == 70
     grupos = {r["grupo"] for r in regioes}
     assert grupos == {"capital", "grande_sp"}
+    assert sum(1 for r in regioes if r["grupo"] == "capital") == 15
+    assert sum(1 for r in regioes if r["grupo"] == "grande_sp") == 55
     prefixos = []
     for r in regioes:
+        if r["nome"] == "Cotia":
+            assert r["salvavel"] is False
+            assert r["prefixos"] == []
+            continue
         assert r["salvavel"] is True
         assert r["prefixos"]
         for p in r["prefixos"]:
-            assert len(p) == 3 and p.isdigit()
+            assert p.isdigit() and 2 <= len(p) <= 8
             prefixos.append(p)
-    assert len(prefixos) == len(set(prefixos))
-    assert catalogo_por_codigo("osasco")["nome"] == "Osasco"
+    for i, p in enumerate(prefixos):
+        for q in prefixos[i + 1 :]:
+            assert not prefixos_se_sobrepoem(p, q)
+    central = catalogo_por_codigo("zona-central")
+    assert central["nome"] == "Zona Central"
+    assert "Sé" in central["bairros"]
+    assert catalogo_por_codigo("osasco-1")["nome"] == "Osasco 1"
+    assert catalogo_por_codigo("osasco") is None
     assert catalogo_por_codigo("inexistente") is None
 
 
@@ -122,3 +136,59 @@ def test_uso_do_fluxo_autocadastro_nao_pega_ultimo_uso():
     convite = SimpleNamespace(tipo="autocadastro", id=1, sub_base="SB1")
     assert _uso_do_fluxo(SimpleNamespace(), convite, None) is None
     assert _uso_do_fluxo(SimpleNamespace(), convite, "") is None
+
+
+def test_faixa_coberta_preserva_prefixo_curto_com_buraco():
+    from cobertura_mapa_catalogo import catalogo_regioes, faixa_coberta_por_prefixos
+
+    por_nome = {item["nome"]: item["prefixos"] for item in catalogo_regioes()}
+    barueri = list(por_nome["Barueri 1"]) + list(por_nome["Barueri 2"])
+    assert faixa_coberta_por_prefixos("064", barueri) is True
+    assert faixa_coberta_por_prefixos("0642", barueri) is True
+    zonas_06 = []
+    for item in catalogo_regioes():
+        prefs = item.get("prefixos") or []
+        if prefs and all(p.startswith("06") for p in prefs):
+            zonas_06.extend(prefs)
+    assert faixa_coberta_por_prefixos("06", zonas_06) is False
+    assert faixa_coberta_por_prefixos("065", por_nome["Santana de Paranaiba Leste"] + por_nome["Santana de Paranaiba Central"] + por_nome["Santana de Paranaiba Oeste"]) is False
+
+
+def test_codigos_regioes_remove_vazios_e_duplicados():
+    from seller_convite_routes import _codigos_regioes
+
+    assert _codigos_regioes([" zona-central ", "", "osasco-1", "zona-central"]) == ["zona-central", "osasco-1"]
+    assert _codigos_regioes(None) == []
+
+
+def test_cobertura_publica_trava_convite_e_grava_regioes():
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1] / "seller_convite_routes.py"
+    texto = src.read_text(encoding="utf-8")
+    assert "regioes: Optional[list[str]] = None" in texto
+    assert 'travar=True' in texto
+    assert "_gravar_regioes_cobertura" in texto
+    assert "cobertura_atual_conflita_com_outras" in texto
+    assert "O CEP não é pedido nesta etapa." in texto
+    assert "reusar_ml_na_sub_base" not in texto
+    assert "reusar_shopee_na_sub_base" not in texto
+    assert '"regioes"' in texto
+    assert "prefixos_sem_regiao" in texto
+    assert "catalogo_por_nome" in texto
+    assert "catalogo_regioes" in texto
+    assert "ordem_catalogo" in texto
+    assert '"bairros"' in texto
+
+
+def test_vinculo_oauth_reusa_conexao_da_mesma_sub_base():
+    from pathlib import Path
+
+    oauth = (Path(__file__).resolve().parents[1] / "seller_onboarding_oauth.py").read_text(encoding="utf-8")
+    assert "inclusive com id_base nulo" in oauth
+    assert "Não copia token de outro tenant" in oauth
+    ml = (Path(__file__).resolve().parents[1] / "ml_int_routes.py").read_text(encoding="utf-8")
+    assert "conexao_ja_existia" in ml
+    assert "if not conexao_ja_existia:" in ml
+    shopee = (Path(__file__).resolve().parents[1] / "shopee_routes.py").read_text(encoding="utf-8")
+    assert "if existente is None:" in shopee
