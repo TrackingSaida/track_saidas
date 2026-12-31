@@ -264,6 +264,28 @@ class MotoboyCadastroConvite(Base):
     created_at = Column(DateTime(timezone=False), nullable=False, server_default=func.now())
 
 
+class SellerConvite(Base):
+    __tablename__ = "seller_convite"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    sub_base = Column(Text, nullable=False)
+    token = Column(Text, nullable=False, unique=True)
+    tipo = Column(Text, nullable=False)
+    id_base = Column(BigInteger, nullable=True)
+    oauth_state = Column(Text, nullable=True)
+    expira_em = Column(DateTime(timezone=False), nullable=False)
+    ativo = Column(Boolean, nullable=False, server_default=text("true"))
+
+
+class SellerConviteUso(Base):
+    __tablename__ = "seller_convite_uso"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    convite_id = Column(BigInteger, ForeignKey("seller_convite.id", ondelete="CASCADE"), nullable=False)
+    sub_base = Column(Text, nullable=False)
+    oauth_state = Column(Text, nullable=True)
+
+
 # ==========================
 # Tabela: coletas
 # ==========================

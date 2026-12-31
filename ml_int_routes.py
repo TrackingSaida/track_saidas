@@ -120,6 +120,27 @@ def ml_int_callback(
     """Troca code por token, grava ml_conexoes com sub_base = state, redireciona para sucesso."""
     if not ML_REDIRECT_URI_INT:
         raise HTTPException(500, "ML_REDIRECT_URI não configurado.")
+
+    base_url = (FRONTEND_AFTER_CALLBACK or "").rstrip("/")
+    success_page = f"{base_url}/autenticacao-sucesso.html"
+    from oauth_state_owner import (
+        eh_state_onboarding,
+        nome_operacao_exibivel,
+        resolver_sub_base_do_state,
+    )
+
+    if eh_state_onboarding(state):
+        try:
+            sub_base_value = resolver_sub_base_do_state(db, state) or ""
+        except ValueError:
+            return RedirectResponse(url=f"{success_page}?ml=erro&erro=1")
+        if not sub_base_value or eh_state_onboarding(sub_base_value):
+            return RedirectResponse(url=f"{success_page}?ml=erro&erro=1")
+    else:
+        sub_base_value = _normalize_sub_base(state)
+        if eh_state_onboarding(sub_base_value):
+            return RedirectResponse(url=f"{success_page}?ml=erro&erro=1")
+
     try:
         token_data = exchange_code_for_token(code, ML_REDIRECT_URI_INT)
     except requests.HTTPError as e:
@@ -130,11 +151,7 @@ def ml_int_callback(
     user_me = get_me(access_token)
     user_id_ml = user_me["id"]
 
-    base_url = (FRONTEND_AFTER_CALLBACK or "").rstrip("/")
-    success_page = f"{base_url}/autenticacao-sucesso.html"
-
     expires_at = datetime.utcnow() + timedelta(seconds=expires_in)
-    sub_base_value = _normalize_sub_base(state)
     nickname = (user_me.get("nickname") or "").strip()
 
     # Nome fantasia do owner para exibir na página de sucesso (prioridade sobre sub_base)
@@ -142,12 +159,13 @@ def ml_int_callback(
     if sub_base_value:
         owner = db.scalar(select(Owner).where(Owner.sub_base == sub_base_value))
         if owner:
-            nome_fantasia = (getattr(owner, "nome_fantasia", None) or "").strip() or None
+            nome_fantasia = nome_operacao_exibivel(getattr(owner, "nome_fantasia", None))
 
     def success_url() -> str:
         params = ["ml=ok"]
-        if sub_base_value:
-            params.append("sub_base=" + quote(sub_base_value, safe=""))
+        sub_exibivel = nome_operacao_exibivel(sub_base_value)
+        if sub_exibivel:
+            params.append("sub_base=" + quote(sub_exibivel, safe=""))
         if nome_fantasia:
             params.append("nome_fantasia=" + quote(nome_fantasia, safe=""))
         if nickname:
@@ -155,6 +173,9 @@ def ml_int_callback(
         params.append("v=2")
         params.append("_t=" + str(int(time.time())))
         return success_page + "?" + "&".join(params)
+
+    if not sub_base_value or eh_state_onboarding(sub_base_value):
+        return RedirectResponse(url=f"{success_page}?ml=erro&erro=1")
 
     _upsert_ml_conexao(
         db,
