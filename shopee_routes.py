@@ -279,6 +279,26 @@ def shopee_callback(
 ):
     host, partner_id, partner_key, _, env = _get_shopee_config()
 
+    frontend_base = (os.getenv("ML_AFTER_CALLBACK", "https://tracking-saidas.com.br/") or "").rstrip("/")
+    success_page = f"{frontend_base}/autenticacao-sucesso.html"
+    from oauth_state_owner import (
+        eh_state_onboarding,
+        nome_operacao_exibivel,
+        resolver_sub_base_do_state,
+    )
+
+    if eh_state_onboarding(state):
+        try:
+            sub_base_val = resolver_sub_base_do_state(db, state)
+        except ValueError:
+            return RedirectResponse(url=f"{success_page}?shopee=erro&erro=1", status_code=302)
+        if not sub_base_val or eh_state_onboarding(sub_base_val):
+            return RedirectResponse(url=f"{success_page}?shopee=erro&erro=1", status_code=302)
+    else:
+        sub_base_val = (state or "").strip() or None
+        if eh_state_onboarding(sub_base_val):
+            return RedirectResponse(url=f"{success_page}?shopee=erro&erro=1", status_code=302)
+
     path = "/api/v2/auth/token/get"
     timestamp = int(time.time())
 
@@ -331,7 +351,8 @@ def shopee_callback(
     if expires_in:
         expires_at = datetime.utcnow() + timedelta(seconds=int(expires_in))
 
-    sub_base_val = (state or "").strip() or None
+    if eh_state_onboarding(sub_base_val):
+        return RedirectResponse(url=f"{success_page}?shopee=erro&erro=1", status_code=302)
 
     # Uma conexão por (loja, sub_base): outra base autorizando a mesma loja não toma a conexão existente.
     existente = (
@@ -371,14 +392,13 @@ def shopee_callback(
         record.shop_name = shop_name
         db.commit()
 
-    frontend_base = (os.getenv("ML_AFTER_CALLBACK", "https://tracking-saidas.com.br/") or "").rstrip("/")
-    success_page = f"{frontend_base}/autenticacao-sucesso.html"
     params = ["shopee=ok"]
-    if sub_base_val:
-        params.append("sub_base=" + quote(sub_base_val, safe=""))
-        owner = db.scalar(select(Owner).where(Owner.sub_base == sub_base_val))
+    sub_exibivel = nome_operacao_exibivel(sub_base_val)
+    if sub_exibivel:
+        params.append("sub_base=" + quote(sub_exibivel, safe=""))
+        owner = db.scalar(select(Owner).where(Owner.sub_base == sub_exibivel))
         if owner:
-            nome_fantasia = (getattr(owner, "nome_fantasia", None) or "").strip()
+            nome_fantasia = nome_operacao_exibivel(getattr(owner, "nome_fantasia", None))
             if nome_fantasia:
                 params.append("nome_fantasia=" + quote(nome_fantasia, safe=""))
     params.append("_t=" + str(int(time.time())))
