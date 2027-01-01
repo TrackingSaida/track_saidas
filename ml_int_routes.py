@@ -123,23 +123,27 @@ def ml_int_callback(
 
     base_url = (FRONTEND_AFTER_CALLBACK or "").rstrip("/")
     success_page = f"{base_url}/autenticacao-sucesso.html"
-    from oauth_state_owner import (
-        eh_state_onboarding,
-        nome_operacao_exibivel,
-        resolver_sub_base_do_state,
+    from oauth_state_owner import eh_state_onboarding, nome_operacao_exibivel
+    from seller_onboarding_oauth import (
+        gravar_uso_retorno,
+        resolver_state_onboarding,
+        url_retorno_invalido,
+        url_retorno_onboarding,
     )
 
+    onboarding_ctx = None
     if eh_state_onboarding(state):
         try:
-            sub_base_value = resolver_sub_base_do_state(db, state) or ""
+            onboarding_ctx = resolver_state_onboarding(db, state)
         except ValueError:
-            return RedirectResponse(url=f"{success_page}?ml=erro&erro=1")
-        if not sub_base_value or eh_state_onboarding(sub_base_value):
-            return RedirectResponse(url=f"{success_page}?ml=erro&erro=1")
+            return RedirectResponse(url=url_retorno_invalido(db, state))
+        if onboarding_ctx is None or not (onboarding_ctx.sub_base or "").strip():
+            return RedirectResponse(url=url_retorno_invalido(db, state))
+        sub_base_value = onboarding_ctx.sub_base
     else:
         sub_base_value = _normalize_sub_base(state)
         if eh_state_onboarding(sub_base_value):
-            return RedirectResponse(url=f"{success_page}?ml=erro&erro=1")
+            return RedirectResponse(url=url_retorno_invalido(db, state))
 
     try:
         token_data = exchange_code_for_token(code, ML_REDIRECT_URI_INT)
@@ -177,6 +181,37 @@ def ml_int_callback(
     if not sub_base_value or eh_state_onboarding(sub_base_value):
         return RedirectResponse(url=f"{success_page}?ml=erro&erro=1")
 
+    conexao_ja_existia = False
+    if onboarding_ctx is not None:
+        from seller_onboarding_bind import cobertura_conflita_ml, detalhe_conflito_loja, vincular_ml_onboarding
+
+        if cobertura_conflita_ml(db, int(user_id_ml), sub_base_value):
+            detalhe = detalhe_conflito_loja(
+                db, sub_base_value, canal="ml", canal_id=int(user_id_ml), nickname=nickname
+            )
+            try:
+                gravar_uso_retorno(db, onboarding_ctx)
+                return RedirectResponse(
+                    url=url_retorno_onboarding(
+                        onboarding_ctx,
+                        ml="erro",
+                        motivo="cobertura",
+                        loja=detalhe.get("loja") or nickname or f"Mercado Livre {int(user_id_ml)}",
+                        areas=detalhe.get("areas") or "",
+                    )
+                )
+            except ValueError:
+                return RedirectResponse(url=url_retorno_invalido(db, state))
+        conexao_ja_existia = (
+            db.query(MLConexao)
+            .filter(
+                MLConexao.sub_base == sub_base_value,
+                MLConexao.user_id_ml == int(user_id_ml),
+            )
+            .first()
+            is not None
+        )
+
     _upsert_ml_conexao(
         db,
         user_id_ml=user_id_ml,
@@ -186,6 +221,55 @@ def ml_int_callback(
         expires_at=expires_at,
         nickname=nickname,
     )
+    if onboarding_ctx is not None:
+        vinculado = False
+        try:
+            vinculado = bool(
+                vincular_ml_onboarding(db, onboarding_ctx, int(user_id_ml), nickname=nickname)
+            )
+        except Exception:
+            db.rollback()
+        if not vinculado:
+            db.rollback()
+            if not conexao_ja_existia:
+                orfas = (
+                    db.query(MLConexao)
+                    .filter(
+                        MLConexao.sub_base == sub_base_value,
+                        MLConexao.user_id_ml == int(user_id_ml),
+                        MLConexao.id_base.is_(None),
+                    )
+                    .all()
+                )
+                for orfa in orfas:
+                    db.delete(orfa)
+                db.commit()
+        elif onboarding_ctx.id_base:
+            try:
+                from hub_accounts_service import registrar_oauth_ml
+
+                registrar_oauth_ml(
+                    db,
+                    user_id_ml=int(user_id_ml),
+                    sub_base=sub_base_value,
+                    access_token=access_token,
+                    refresh_token=refresh_token,
+                    expires_at=expires_at,
+                    nickname=nickname,
+                    id_base=int(onboarding_ctx.id_base),
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
+        try:
+            gravar_uso_retorno(db, onboarding_ctx)
+            if vinculado and conexao_ja_existia:
+                return RedirectResponse(url=url_retorno_onboarding(onboarding_ctx, ml="ok", ja="1"))
+            return RedirectResponse(
+                url=url_retorno_onboarding(onboarding_ctx, ml="ok" if vinculado else "erro")
+            )
+        except ValueError:
+            return RedirectResponse(url=url_retorno_invalido(db, state))
     return RedirectResponse(url=success_url())
 
 
