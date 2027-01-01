@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional
 STATUS_NA_BASE = "NA_BASE"
 STATUS_COLETADO = "coletado"
 STATUS_ETIQUETADO = "ETIQUETADO"
+STATUS_RECEBIDO_TRANSPORTADORA = "RECEBIDO_TRANSPORTADORA"
 
 
 def _norm(status: Optional[str]) -> str:
@@ -21,6 +22,7 @@ def avaliar_prerequisito_saida(
     ja_em_rota_ou_saida: bool = False,
     permitir_registrar_nao_coletado: bool = False,
     exigir_coleta_antes_da_entrada: bool = False,
+    pacote_integrado_flex: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """
     Retorna None se a saída pode seguir, ou dict {code, message} para 422.
@@ -36,6 +38,13 @@ def avaliar_prerequisito_saida(
     """
     if ja_em_rota_ou_saida:
         return None
+    if pacote_integrado_flex and saida_existe:
+        st_flex = _norm(status_norm)
+        if (
+            st_flex in ("aguardando_coleta", STATUS_COLETADO, STATUS_NA_BASE)
+            or st_flex.upper() in (STATUS_NA_BASE, STATUS_RECEBIDO_TRANSPORTADORA)
+        ):
+            return None
 
     coleta_on = bool(coleta_habilitada)
     entrada_on = bool(entrada_habilitada)
@@ -50,8 +59,9 @@ def avaliar_prerequisito_saida(
     else:
         saida_existe_operacional = saida_existe
 
-    ok_coleta = saida_existe_operacional and st == STATUS_COLETADO
-    ok_entrada = saida_existe_operacional and st == STATUS_NA_BASE
+    ok_recebido = saida_existe_operacional and st.upper() == STATUS_RECEBIDO_TRANSPORTADORA
+    ok_coleta = saida_existe_operacional and (st == STATUS_COLETADO or ok_recebido)
+    ok_entrada = saida_existe_operacional and (st == STATUS_NA_BASE or ok_recebido)
 
     if not saida_existe_operacional:
         if permitir_registrar_nao_coletado and coleta_on and not entrada_on:

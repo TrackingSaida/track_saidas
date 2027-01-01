@@ -16,8 +16,10 @@ from base_fechamento_status_pure import status_base_bloqueia_edicao_coleta
 from coleta_operacional_service import (
     atualizar_status_execucao,
     obter_ou_criar_execucao,
+    nome_operacional_base,
     resolver_base,
     resolver_executor,
+    status_participante_apos_leitura,
 )
 from models import (
     BaseFechamento,
@@ -203,10 +205,13 @@ def _garantir_nao_fechado(
     motoboy_id: Optional[int],
 ) -> None:
     """Fechamentos GERADO/REAJUSTADO aceitam ajuste; RECEBIDO (base) ou PAGO (motoboy) não."""
+    nome = (base_nome or "").strip()
+    if not nome:
+        return
     status_base = db.scalars(
         select(BaseFechamento.status).where(
             BaseFechamento.sub_base == sub_base,
-            func.upper(BaseFechamento.base) == base_nome.upper(),
+            func.upper(BaseFechamento.base) == nome.upper(),
             BaseFechamento.periodo_inicio <= data_operacao,
             BaseFechamento.periodo_fim >= data_operacao,
         )
@@ -555,12 +560,13 @@ def _incrementar_participante(
     servico_key: str,
     is_grande: bool,
     current_user: User,
+    manter_sessao: bool = False,
 ) -> ColetaExecucao:
+    status_antes = getattr(participante, "status", None)
     _aplicar_delta_servico(
         participante, servico_key=servico_key, is_grande=is_grande, delta=1
     )
     participante.sem_volume = False
-    participante.status = "finalizado"
     participante.versao = int(participante.versao or 1) + 1
     participante.atualizado_em = datetime.now()
     participante.atualizado_por_user_id = current_user.id
@@ -569,6 +575,13 @@ def _incrementar_participante(
         raise HTTPException(500, "Execução de destino não encontrada.")
     if execucao.status not in ("coletado", "sem_volume", "em_coleta"):
         execucao.status = "em_coleta"
+    if manter_sessao:
+        participante.status = status_participante_apos_leitura(
+            status_execucao=getattr(execucao, "status", None),
+            status_participante=status_antes,
+        )
+    else:
+        participante.status = "finalizado"
     atualizar_status_execucao(execucao)
     return execucao
 
@@ -722,14 +735,14 @@ def transferir_base_coleta(
     _garantir_nao_fechado(
         db,
         sub_base=sub_base,
-        base_nome=base_origem.base,
+        base_nome=nome_operacional_base(base_origem),
         data_operacao=data_operacao,
         motoboy_id=None,
     )
     _garantir_nao_fechado(
         db,
         sub_base=sub_base,
-        base_nome=base_dest.base,
+        base_nome=nome_operacional_base(base_dest),
         data_operacao=data_operacao,
         motoboy_id=None,
     )
@@ -745,6 +758,17 @@ def transferir_base_coleta(
         data_operacao=data_operacao,
         modo="codigo",
     )
+    executor_dest, _motoboy_dest = resolver_executor(db, current_user)
+    participante_dest_existente = db.scalar(
+        select(ColetaExecucaoParticipante).where(
+            ColetaExecucaoParticipante.execucao_id == execucao_dest.id_execucao,
+            ColetaExecucaoParticipante.user_id == executor_dest.id,
+        )
+    )
+    manter_sessao_destino = bool(
+        participante_dest_existente
+        and getattr(participante_dest_existente, "status", None) == "em_coleta"
+    )
     participante_dest = _obter_ou_criar_participante_destino(
         db,
         execucao=execucao_dest,
@@ -756,7 +780,7 @@ def transferir_base_coleta(
     # Sem esta data, a transferência cai no dia de hoje e some da quinzena.
     coleta_dest = Coleta(
         sub_base=sub_base,
-        base=base_dest.base,
+        base=nome_operacional_base(base_dest),
         username_entregador=getattr(current_user, "username", None),
         shopee=0,
         mercado_livre=0,
@@ -773,8 +797,8 @@ def transferir_base_coleta(
 
     hist_payload = json.dumps(
         {
-            "base_origem": base_origem.base,
-            "base_destino": base_dest.base,
+            "base_origem": nome_operacional_base(base_origem),
+            "base_destino": nome_operacional_base(base_dest),
             "data_operacao": data_operacao.isoformat(),
         },
         ensure_ascii=False,
@@ -812,6 +836,7 @@ def transferir_base_coleta(
             servico_key=servico_key,
             is_grande=is_grande,
             current_user=current_user,
+            manter_sessao=manter_sessao_destino,
         )
 
         db.add(
@@ -835,7 +860,7 @@ def transferir_base_coleta(
             Saida.sub_base == sub_base,
             Saida.id_saida.in_(ids_unicos),
         )
-        .values(base=base_dest.base, id_coleta=coleta_dest.id_coleta)
+        .values(base=nome_operacional_base(base_dest), id_coleta=coleta_dest.id_coleta)
         .execution_options(synchronize_session=False)
     )
 
@@ -894,8 +919,8 @@ def transferir_base_coleta(
 
     return {
         "transferidos": n_transferidos,
-        "base_origem": base_origem.base,
-        "base_destino": base_dest.base,
+        "base_origem": nome_operacional_base(base_origem),
+        "base_destino": nome_operacional_base(base_dest),
         "data_operacao": data_operacao.isoformat(),
         "contagem": contagem,
         "status_origem": status_origem,

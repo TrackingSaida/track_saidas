@@ -18,7 +18,14 @@ from oauth_state_owner import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-WEB = Path(__file__).resolve().parents[2] / "track_saidas_html" / "Master" / "src"
+
+
+def _html_sucesso() -> Path:
+    for base in Path(__file__).resolve().parents:
+        candidato = base / "track_saidas_html" / "Master" / "src" / "autenticacao-sucesso.html"
+        if candidato.is_file():
+            return candidato
+    raise FileNotFoundError("autenticacao-sucesso.html")
 
 
 class _Db:
@@ -73,7 +80,7 @@ def test_state_comum_nao_passa_pelo_convite():
 def test_callback_resolve_sc1_antes_de_gravar():
     ml = (ROOT / "ml_int_routes.py").read_text(encoding="utf-8")
     shopee = (ROOT / "shopee_routes.py").read_text(encoding="utf-8")
-    html = (WEB / "autenticacao-sucesso.html").read_text(encoding="utf-8")
+    html = _html_sucesso().read_text(encoding="utf-8")
     callback_ml = ml[ml.find("def ml_int_callback"):]
     callback_shopee = shopee[shopee.find("def shopee_callback"):]
     assert "resolver_state_onboarding" in callback_ml

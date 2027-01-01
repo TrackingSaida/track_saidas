@@ -22,7 +22,6 @@ from envio_proprio_service import (
     cancelar_envio_proprio,
     criar_envio_proprio,
     pdf_from_envio,
-    require_owner_tipo_base,
 )
 from etiqueta_identidade_service import resolver_nome_exibicao, resolver_slogan
 from models import BasePreco, BaseSellerDados, EnvioProprio, Owner, Saida, SellerPortalAccess, User
@@ -161,7 +160,9 @@ def portal_me(
     seller: SellerContext = Depends(get_current_seller),
 ):
     base = db.get(BasePreco, seller.id_base)
-    seller_nome = (base.base or "").strip() if base else ""
+    if not base or (base.sub_base or "").strip() != seller.sub_base:
+        raise HTTPException(404, "Seller não encontrado.")
+    seller_nome = (base.base or "").strip()
     owner = getattr(seller, "owner", None)
     if owner is None:
         owner = db.scalar(select(Owner).where(Owner.sub_base == seller.sub_base).limit(1))
@@ -244,7 +245,12 @@ def portal_patch_remetente(
         raise HTTPException(404, "Seller não encontrado.")
     dados = db.scalar(select(BaseSellerDados).where(BaseSellerDados.base_id == seller.id_base).limit(1))
     if not dados:
-        raise HTTPException(404, "Cadastro de endereço do seller não encontrado.")
+        owner = db.scalar(select(Owner).where(Owner.sub_base == seller.sub_base).limit(1))
+        if owner is None:
+            raise HTTPException(404, "Cadastro de endereço do seller não encontrado.")
+        dados = BaseSellerDados(owner_id=int(owner.id_owner), base_id=int(seller.id_base))
+        db.add(dados)
+        db.flush()
 
     cep = "".join(ch for ch in (body.cep or "") if ch.isdigit())
     if len(cep) != 8:
@@ -522,7 +528,9 @@ def staff_get_acesso(
     current_user: User = Depends(get_current_user),
 ):
     _assert_admin(current_user)
-    require_owner_tipo_base(db, current_user)
+    from clientes_modo import require_owner_trabalha_sellers
+
+    require_owner_trabalha_sellers(db, current_user)
     from base import _resolve_user_sub_base
 
     sub_base = _resolve_user_sub_base(db, current_user)
@@ -558,7 +566,9 @@ def staff_liberar(
     current_user: User = Depends(get_current_user),
 ):
     _assert_admin(current_user)
-    require_owner_tipo_base(db, current_user)
+    from clientes_modo import require_owner_trabalha_sellers
+
+    require_owner_trabalha_sellers(db, current_user)
     from base import _resolve_user_sub_base
 
     sub_base = _resolve_user_sub_base(db, current_user)
@@ -568,8 +578,7 @@ def staff_liberar(
     if not base.ativo:
         raise HTTPException(422, "Ative o seller antes de liberar o portal.")
     dados = db.scalar(select(BaseSellerDados).where(BaseSellerDados.base_id == int(body.id_base)).limit(1))
-    if not _seller_endereco_ok(dados):
-        raise HTTPException(422, "Complete o endereço do seller antes de liberar o portal.")
+    # Endereço incompleto não impede o portal; a emissão continua exigindo remetente.
 
     existente = db.scalar(
         select(SellerPortalAccess).where(
@@ -610,6 +619,9 @@ def staff_reset_senha(
     current_user: User = Depends(get_current_user),
 ):
     _assert_admin(current_user)
+    from clientes_modo import require_owner_trabalha_sellers
+
+    require_owner_trabalha_sellers(db, current_user)
     from base import _resolve_user_sub_base
 
     sub_base = _resolve_user_sub_base(db, current_user)
@@ -634,6 +646,9 @@ def staff_patch_acesso(
     current_user: User = Depends(get_current_user),
 ):
     _assert_admin(current_user)
+    from clientes_modo import require_owner_trabalha_sellers
+
+    require_owner_trabalha_sellers(db, current_user)
     from base import _resolve_user_sub_base
 
     sub_base = _resolve_user_sub_base(db, current_user)
@@ -644,8 +659,9 @@ def staff_patch_acesso(
         access.ativo = bool(body.ativo)
     if body.etiqueta_limite_diario is not None:
         base = db.get(BasePreco, int(access.id_base))
-        if base:
-            base.etiqueta_limite_diario = int(body.etiqueta_limite_diario)
+        if not base or (base.sub_base or "").strip() != sub_base:
+            raise HTTPException(404, "Seller não encontrado.")
+        base.etiqueta_limite_diario = int(body.etiqueta_limite_diario)
     db.commit()
     db.refresh(access)
     return _acesso_out(access)

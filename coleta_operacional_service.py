@@ -45,6 +45,43 @@ def exige_confirmacao_ajudar(
     return True
 
 
+def deve_reabrir_participacao_finalizada(*, status_execucao: Optional[str], retroativo: bool) -> bool:
+    """Reabre a própria participação se a base ainda está Em coleta, ou no retroativo admin."""
+    if retroativo:
+        return True
+    return (status_execucao or "").strip() == "em_coleta"
+
+
+def quantidade_manual_deve_somar(
+    *,
+    status_participante: Optional[str],
+    quantidade_atual: int,
+    acrescentar: bool,
+) -> bool:
+    """Sessão reaberta com volume já lançado soma o delta; não substitui o total."""
+    if acrescentar:
+        return True
+    if (status_participante or "").strip() != "em_coleta":
+        return False
+    return int(quantidade_atual or 0) > 0
+
+
+def status_participante_apos_leitura(
+    *,
+    status_execucao: Optional[str],
+    status_participante: Optional[str],
+) -> str:
+    """
+    Sessão aberta por iniciar permanece Em coleta até Finalizar.
+    Lote/importação sem sessão (web) e acréscimo em base já fechada continuam finalizado.
+    """
+    if (status_execucao or "").strip() in ("coletado", "sem_volume"):
+        return "finalizado"
+    if (status_participante or "").strip() == "em_coleta":
+        return "em_coleta"
+    return "finalizado"
+
+
 def combinar_modo_execucao(atual: str, solicitado: str) -> str:
     """Mantém o modo real usado na execução sem impedir colaboração no modo ambos."""
     if atual == solicitado:
@@ -320,15 +357,47 @@ def exigir_coleta_ativa(db: Session, sub_base: str) -> str:
     return atual
 
 
+def nome_operacional_base(base: BasePreco) -> str:
+    nome = ((getattr(base, "base", None) or "")).strip()
+    if nome:
+        return nome
+    id_base = getattr(base, "id_base", None)
+    return f"Seller {int(id_base)}" if id_base is not None else "Seller"
+
+
+def buscar_base_por_nome_ou_id(db: Session, sub_base: str, nome: str) -> Optional[BasePreco]:
+    bruto = (nome or "").strip()
+    if not bruto:
+        return None
+    row = db.scalar(
+        select(BasePreco).where(
+            BasePreco.sub_base == sub_base,
+            func.upper(BasePreco.base) == bruto.upper(),
+        )
+    )
+    if row is not None:
+        return row
+    if bruto.startswith("#"):
+        try:
+            id_base = int(bruto[1:])
+        except ValueError:
+            id_base = None
+        if id_base:
+            return db.scalar(
+                select(BasePreco).where(BasePreco.sub_base == sub_base, BasePreco.id_base == id_base)
+            )
+    return None
+
+
 def resolver_base(db: Session, sub_base: str, *, base_id: Optional[int] = None, nome: Optional[str] = None) -> BasePreco:
-    stmt = select(BasePreco).where(BasePreco.sub_base == sub_base)
     if base_id is not None:
-        stmt = stmt.where(BasePreco.id_base == base_id)
+        base = db.scalar(
+            select(BasePreco).where(BasePreco.sub_base == sub_base, BasePreco.id_base == base_id)
+        )
     elif nome:
-        stmt = stmt.where(func.upper(BasePreco.base) == nome.strip().upper())
+        base = buscar_base_por_nome_ou_id(db, sub_base, nome)
     else:
         raise HTTPException(422, "Informe a base da coleta.")
-    base = db.scalar(stmt)
     if not base:
         raise HTTPException(404, "Base não encontrada nesta sub_base.")
     if not bool(base.ativo):
@@ -494,7 +563,10 @@ def agregar_leitura(
             mercado_livre=int(coleta.mercado_livre or 0),
             avulso=int(coleta.avulso or 0),
             pacotes_g=int(coleta.pacotes_g or 0),
-            status="finalizado",
+            status=status_participante_apos_leitura(
+                status_execucao=getattr(execucao, "status", None),
+                status_participante=None,
+            ),
             atualizado_por_user_id=current_user.id,
         )
         db.add(participante)
@@ -504,9 +576,10 @@ def agregar_leitura(
         participante.mercado_livre += int(coleta.mercado_livre or 0)
         participante.avulso += int(coleta.avulso or 0)
         participante.pacotes_g += int(coleta.pacotes_g or 0)
-        # Após o primeiro lançamento por leitura, encerra a participação ativa.
-        if (int(participante.shopee or 0) + int(participante.mercado_livre or 0) + int(participante.avulso or 0)) > 0:
-            participante.status = "finalizado"
+        participante.status = status_participante_apos_leitura(
+            status_execucao=getattr(execucao, "status", None),
+            status_participante=getattr(participante, "status", None),
+        )
     participante.sem_volume = False
     participante.versao += 1
     participante.atualizado_em = datetime.now()

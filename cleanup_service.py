@@ -47,6 +47,9 @@ OPTIONAL_TABLES = frozenset({
     "suggestion_cache",
     "enderecos_conhecidos",
     "coletas",
+    "hub_scan_audit",
+    "integration_auth_events",
+    "integration_coverage_events",
 })
 
 CRITICAL_TABLES = frozenset({

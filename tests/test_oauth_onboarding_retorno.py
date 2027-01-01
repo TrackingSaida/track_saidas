@@ -47,7 +47,8 @@ def test_retorno_usa_frontend_gravado_e_uso_token():
     assert "sc1." not in url
 
 
-def test_retorno_sem_origem_gravada_e_recusado():
+def test_retorno_sem_origem_gravada_usa_frontend_seguro(monkeypatch):
+    monkeypatch.setenv("ML_AFTER_CALLBACK", "https://rotevo-web-homol.onrender.com")
     ctx = OnboardingOAuth(
         convite=SimpleNamespace(token="convite"),
         uso=SimpleNamespace(uso_token="uso-fluxo", retorno_origem=None),
@@ -55,11 +56,16 @@ def test_retorno_sem_origem_gravada_e_recusado():
         id_base=0,
         token="convite",
     )
+    url = url_retorno_onboarding(ctx, ml="ok")
+    assert url.startswith("https://rotevo-web-homol.onrender.com/onboarding-seller.html?")
+    assert "c=convite" in url
+    assert "u=uso-fluxo" in url
+    monkeypatch.setenv("ML_AFTER_CALLBACK", "https://evil.example")
     try:
         url_retorno_onboarding(ctx, ml="ok")
     except ValueError:
         return
-    raise AssertionError("retorno sem origem deveria ser recusado")
+    raise AssertionError("retorno sem origem segura deveria ser recusado")
 
 
 def test_callback_onboarding_vincula_e_volta_ao_wizard():
@@ -89,17 +95,19 @@ def test_callback_onboarding_vincula_e_volta_ao_wizard():
     assert "db.rollback()" in callback_ml
     assert "not conexao_ja_existia" in callback_ml
     assert "registrar_oauth_ml" in callback_ml
-    assert 'areas=detalhe.get("areas")' in callback_ml
+    assert 'detalhe.get("areas")' in callback_ml
+    assert "areas=areas" in callback_ml
     assert "if not vinculado:" in callback_shopee
     assert "db.rollback()" in callback_shopee
-    assert "not existente" in callback_shopee
-    assert 'areas=detalhe.get("areas")' in callback_shopee
+    assert "existente is None" in callback_shopee
+    assert 'detalhe.get("areas")' in callback_shopee
 
 
 def test_retorno_invalido_nao_usa_origem_fora_da_lista(monkeypatch):
     monkeypatch.setenv("ML_AFTER_CALLBACK", "https://evil.example")
     url = url_retorno_invalido(SimpleNamespace(scalar=lambda _stmt: None, get=lambda *_a: None), "sc1.sem-origem")
-    assert url.startswith("https://rotevo-app.com.br/autenticacao-sucesso.html?")
+    assert url.startswith("https://rotevo-web-homol.onrender.com/onboarding-seller.html?")
+    assert "erro=link" in url
     assert "evil.example" not in url
 
 

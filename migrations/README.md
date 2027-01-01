@@ -1,5 +1,75 @@
 # Migrações
 
+## seller_onboarding_progresso.sql
+
+**Obrigatória antes** do deploy deste ajuste do onboarding do seller.
+Aditiva e idempotente. Adiciona `cadastro_em`, `dados_pulado`, `portal_pulado` e `cep_informado`
+em `seller_convite_uso`. Sem ela a API pode responder **500** ao consultar o convite, porque o modelo já lê as colunas novas.
+Não aplicar no banco compartilhado de homologação/produção.
+
+```bash
+psql "$DATABASE_URL" -f migrations/seller_onboarding_progresso.sql
+```
+
+## base_parceira_repasse.sql
+
+**Obrigatória antes** do deploy da base parceira no modo Ambos.
+Aditiva e idempotente. Adiciona `base.entrega_pedidos`, `saidas.repasse_base_id`, o check de destino único
+e as tabelas `base_preco_pagar`, `base_repasse_fechamento` e itens.
+Sem ela a API pode responder **500** na listagem de saídas e no cadastro de clientes, porque o modelo já lê as colunas novas.
+Não aplicar no banco compartilhado de homologação/produção.
+
+```bash
+psql "$DATABASE_URL" -f migrations/base_parceira_repasse.sql
+```
+
+## seller_clientes_modo.sql
+
+**Obrigatória antes** do deploy de sellers por configuração, cadastro mínimo e cobertura entre owners.
+Aditiva e idempotente. Cria `owner.clientes_modo`, torna opcionais os campos de `base_seller_dados`
+e `base.base`, adiciona `seller_convite_uso.cobertura_confirmada_em` e unique `(shop_id, sub_base)`.
+Não aplicar em produção nem na homologação atual, que compartilha o banco de produção.
+
+```bash
+psql "$DATABASE_URL" -f migrations/seller_clientes_modo.sql
+```
+
+## seller_onboarding_mapa.sql
+
+**Obrigatória antes** do deploy do onboarding do seller e do mapa de cobertura.
+Aditiva e idempotente. Cria `seller_convite`, `seller_convite_uso` e `cobertura_mapa_regiao`.
+
+```bash
+psql "$DATABASE_URL" -f migrations/seller_onboarding_mapa.sql
+```
+
+## hub_pacote_dois_owners.sql
+
+**Obrigatória antes** do deploy do pacote em dois Owners, mesmo com as flags do Hub desligadas.
+Sem ela a API pode responder **500** em `/auth/me`, políticas e cadastro de sub-base, porque o modelo já lê a coluna e a tabela novas.
+Aditiva e idempotente. Troca o unique global de `saidas.hub_shipment_id` por unique `(sub_base, hub_shipment_id)`.
+Aplicar **depois** de `hub_integracoes.sql`.
+
+```bash
+psql "$DATABASE_URL" -f migrations/hub_pacote_dois_owners.sql
+```
+
+As flags `HUB_SYNC_ENABLED` e `HUB_DISTRIBUTION_ENABLED` continuam desligadas até a homologação.
+
+## hub_integracoes.sql
+
+**Obrigatória antes** do deploy deste código, mesmo com as flags do Hub desligadas.
+O modelo `Saida` já lê `hub_shipment_id`; sem a coluna, bipagem, coleta, consulta e
+fechamento podem responder **500**. Sem as tabelas novas, as rotas `/hub` também falham.
+Aditiva e idempotente. Não remove `ml_conexoes` nem `shopee_tokens`.
+
+```bash
+psql "$DATABASE_URL" -f migrations/hub_integracoes.sql
+```
+
+As flags `HUB_ACCOUNTS_ENABLED`, `HUB_SYNC_ENABLED`, `HUB_DISTRIBUTION_ENABLED` e
+`HUB_FLEX_STAGES_ENABLED` nascem desligadas.
+
 ## owner_criado_em.sql
 
 **Obrigatória antes** do deploy da data de criação do owner, da felicitação de parceria e dos alertas do root.

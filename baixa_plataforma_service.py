@@ -74,6 +74,64 @@ def _saidas_abertas(db: Session, sub_base: str, base_nome: str, coluna_ref, *, d
     )
 
 
+def _saidas_hub_outros_tenants(
+    db: Session,
+    *,
+    sub_base_origem: str,
+    provider: str,
+    external_account_id: str,
+    coluna_ref,
+    dias: int,
+    limite: int,
+) -> list[Saida]:
+    """Com dois Owners, a baixa do seller também alcança a Saida copiada no outro tenant."""
+    from hub_copia import regra_dois_owners_ativa
+    from hub_models import HubShipment, IntegrationAccount
+
+    if not regra_dois_owners_ativa():
+        return []
+    account_id = db.scalar(
+        select(IntegrationAccount.id).where(
+            IntegrationAccount.provider == provider,
+            IntegrationAccount.external_account_id == str(external_account_id),
+        )
+    )
+    if account_id is None:
+        return []
+    ship_ids = list(
+        db.scalars(select(HubShipment.id).where(HubShipment.account_id == int(account_id))).all()
+    )
+    if not ship_ids:
+        return []
+    desde = _utcnow() - timedelta(days=dias)
+    return list(
+        db.scalars(
+            select(Saida)
+            .where(
+                Saida.sub_base != sub_base_origem,
+                Saida.hub_shipment_id.in_(ship_ids),
+                coluna_ref.isnot(None),
+                func.lower(func.coalesce(Saida.status, "")).notin_(list(STATUS_FINAIS)),
+                Saida.plataforma_cancelado_em.is_(None),
+                Saida.timestamp >= desde,
+            )
+            .order_by(Saida.id_saida.desc())
+            .limit(limite)
+        ).all()
+    )
+
+
+def _juntar_saidas(principais: list[Saida], extras: list[Saida]) -> list[Saida]:
+    vistos = {int(s.id_saida) for s in principais}
+    out = list(principais)
+    for saida in extras:
+        if int(saida.id_saida) in vistos:
+            continue
+        vistos.add(int(saida.id_saida))
+        out.append(saida)
+    return out
+
+
 def aplicar_baixa(db: Session, saida: Saida, final: Optional[str], plataforma: str) -> Optional[str]:
     """Aplica a ação da baixa (com lock da linha); retorna a ação aplicada ou None."""
     atual = db.scalar(
@@ -83,6 +141,11 @@ def aplicar_baixa(db: Session, saida: Saida, final: Optional[str], plataforma: s
         .execution_options(populate_existing=True)
     )
     if atual is None:
+        return None
+    from hub_copia import comprovante_entrega_presente, regra_dois_owners_ativa
+
+    if regra_dois_owners_ativa() and comprovante_entrega_presente(db, atual):
+        # Com a regra de dois Owners, o comprovante de entrega da coletora prevalece.
         return None
     acao = acao_baixa(atual.status, final, ja_sinalizado=atual.plataforma_cancelado_em is not None)
     if acao is None:
@@ -133,7 +196,8 @@ def _aplicar_lote(
             with db.begin_nested():
                 acao = aplicar_baixa(db, saida, final, plataforma)
             _contabilizar(seller, acao)
-            if acao is not None:
+            origem = (seller.get("sub_base") or "").strip()
+            if acao is not None and (not origem or (saida.sub_base or "").strip() == origem):
                 seller["baixas"].append({
                     "id_saida": saida.id_saida,
                     "codigo": saida.codigo,
@@ -163,6 +227,27 @@ def conferir_ml_sub_base(
         .order_by(MLConexao.criado_em.desc(), MLConexao.id.desc())
         .all()
     )
+    try:
+        from types import SimpleNamespace
+        from hub_accounts_service import contas_ml_da_sub_base
+        from hub_flags import hub_accounts_enabled
+
+        if hub_accounts_enabled():
+            ids = {c.user_id_ml for c in conexoes}
+            extras = []
+            for item in contas_ml_da_sub_base(db, sub_base):
+                if item.get("id_base") is None or item["user_id_ml"] in ids:
+                    continue
+                extras.append(
+                    SimpleNamespace(
+                        user_id_ml=item["user_id_ml"],
+                        id_base=item.get("id_base"),
+                        sub_base=sub_base,
+                    )
+                )
+            conexoes = list(conexoes) + extras
+    except Exception:
+        logger.warning("conferir_ml_sub_base: falha ao listar contas do Hub sub_base=%s", sub_base)
     for conexao in conexoes:
         if conexao.user_id_ml in vistos:
             continue
@@ -171,10 +256,26 @@ def conferir_ml_sub_base(
         if not base_nome:
             continue
         seller: dict[str, Any] = {
-            "user_id_ml": conexao.user_id_ml, "base_nome": base_nome, **_contagem_vazia(), "baixas": [], "erros": [],
+            "user_id_ml": conexao.user_id_ml,
+            "base_nome": base_nome,
+            "sub_base": sub_base,
+            **_contagem_vazia(),
+            "baixas": [],
+            "erros": [],
         }
         sellers.append(seller)
-        saidas = _saidas_abertas(db, sub_base, base_nome, Saida.ml_shipment_id, dias=dias, limite=limite)
+        saidas = _juntar_saidas(
+            _saidas_abertas(db, sub_base, base_nome, Saida.ml_shipment_id, dias=dias, limite=limite),
+            _saidas_hub_outros_tenants(
+                db,
+                sub_base_origem=sub_base,
+                provider="mercado_livre",
+                external_account_id=str(conexao.user_id_ml),
+                coluna_ref=Saida.ml_shipment_id,
+                dias=dias,
+                limite=limite,
+            ),
+        )
         if not saidas:
             continue
         try:
@@ -229,10 +330,26 @@ def conferir_shopee_sub_base(
         if not base_nome:
             continue
         seller: dict[str, Any] = {
-            "shop_id": token.shop_id, "base_nome": base_nome, **_contagem_vazia(), "baixas": [], "erros": [],
+            "shop_id": token.shop_id,
+            "base_nome": base_nome,
+            "sub_base": sub_base,
+            **_contagem_vazia(),
+            "baixas": [],
+            "erros": [],
         }
         sellers.append(seller)
-        saidas = _saidas_abertas(db, sub_base, base_nome, Saida.shopee_order_sn, dias=dias, limite=limite)
+        saidas = _juntar_saidas(
+            _saidas_abertas(db, sub_base, base_nome, Saida.shopee_order_sn, dias=dias, limite=limite),
+            _saidas_hub_outros_tenants(
+                db,
+                sub_base_origem=sub_base,
+                provider="shopee",
+                external_account_id=str(token.shop_id),
+                coluna_ref=Saida.shopee_order_sn,
+                dias=dias,
+                limite=limite,
+            ),
+        )
         pares: list[tuple[Saida, Optional[str]]] = []
         for i in range(0, len(saidas), SHOPEE_ORDER_DETAIL_BATCH):
             if deadline is not None and time.monotonic() > deadline:

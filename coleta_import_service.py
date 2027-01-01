@@ -32,7 +32,13 @@ from coleta_import_address import (
     separar_endereco,
 )
 from coleta_leituras_service import obter_totais_por_nome_base
-from coleta_operacional_service import agregar_leitura, exigir_modo, resolver_base
+from coleta_operacional_service import (
+    agregar_leitura,
+    buscar_base_por_nome_ou_id,
+    exigir_modo,
+    nome_operacional_base,
+    resolver_base,
+)
 from geocode_utils import geocode_address_strict
 from models import (
     AvulsoCampoConfig,
@@ -686,11 +692,10 @@ def confirmar_importacao(
             f"Limite de {MAX_LINHAS} linhas por importação. Envie um arquivo menor.",
         )
 
-    precos = db.scalar(
-        select(BasePreco).where(BasePreco.sub_base == sub_base, BasePreco.base == base)
-    )
+    precos = buscar_base_por_nome_ou_id(db, sub_base, base)
     if not precos:
         raise HTTPException(404, f"Tabela de preços não encontrada para a base {base}.")
+    base = nome_operacional_base(precos)
     p_shopee = _decimal(precos.shopee)
     p_ml = _decimal(precos.ml)
     p_avulso = _decimal(precos.avulso)

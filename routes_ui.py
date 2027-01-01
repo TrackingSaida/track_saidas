@@ -3,9 +3,12 @@
 # =============================
 
 from fastapi import APIRouter, Depends
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
+from db import get_db
 from auth import get_current_user
-from models import User
+from models import Owner, User
 
 
 # =============================
@@ -231,6 +234,13 @@ MENU_DEFS = [
                 "hint": "Integrações e tokens de canais",
             },
             {
+                "label": "Central de Integrações",
+                "href": "tracking-central-integracoes.html",
+                "roles": [0],
+                "icon": "ri-links-line",
+                "hint": "Contas, distribuição e pendências",
+            },
+            {
                 "label": "Aniversariantes",
                 "href": "tracking-aniversariantes.html",
                 "roles": [0, 1],
@@ -288,16 +298,27 @@ MENU_DEFS = [
 # FUNÇÃO QUE MONTA MENU FINAL
 # =============================
 
-def _menu_label_for_owner(item_label: str, tipo_owner: str) -> str:
-    """Quando owner é BASE, troca labels Base -> Seller nas entradas do menu."""
-    if (tipo_owner or "").strip().lower() != "base":
+def _menu_label_for_owner(item_label: str, tipo_owner: str, clientes_modo: str = "bases") -> str:
+    """Troca labels conforme o modo de clientes da operação."""
+    modo = (clientes_modo or "").strip().lower()
+    if (tipo_owner or "").strip().lower() == "base":
+        modo = "sellers"
+    if modo == "sellers":
+        if item_label == "Bases":
+            return "Sellers"
+        if item_label == "Fechamento de bases":
+            return "Fechamento de sellers"
+        if item_label == "Fechamento Bases":
+            return "Fechamento Seller"
         return item_label
-    if item_label == "Bases":
-        return "Sellers"
-    if item_label == "Fechamento de bases":
-        return "Fechamento de sellers"
-    if item_label == "Fechamento Bases":
-        return "Fechamento Seller"
+    if modo == "ambos":
+        if item_label == "Bases":
+            return "Clientes"
+        if item_label == "Fechamento de bases":
+            return "Fechamento de clientes"
+        if item_label == "Fechamento Bases":
+            return "Fechamento Cliente"
+        return item_label
     return item_label
 
 
@@ -308,11 +329,16 @@ def menu_for_role(
     tipo_owner: str = "subbase",
     entrada_obrigatoria: bool = False,
     conferencia_saida: bool = False,
+    clientes_modo: str = "bases",
 ):
     visible_sections = []
     tipo_owner = (tipo_owner or "subbase").strip().lower()
     if tipo_owner not in ("base", "subbase"):
         tipo_owner = "subbase"
+    from clientes_modo import normalizar_clientes_modo
+
+    clientes_modo = normalizar_clientes_modo(clientes_modo, tipo_owner=tipo_owner)
+    trabalha_sellers = clientes_modo in ("sellers", "ambos")
 
     for section in MENU_DEFS:
         if role in section["roles"]:
@@ -320,7 +346,7 @@ def menu_for_role(
             for item in section["items"]:
                 if "roles" in item and role not in item["roles"]:
                     continue
-                if item.get("base_only") and tipo_owner != "base":
+                if item.get("base_only") and not trabalha_sellers:
                     roles_that_require_base = item.get("base_only_roles")
                     if roles_that_require_base is None or role in roles_that_require_base:
                         continue
@@ -332,7 +358,7 @@ def menu_for_role(
                     continue
                 if ignorar_coleta and item.get("coleta_only"):
                     continue
-                label = _menu_label_for_owner(item.get("label", ""), tipo_owner)
+                label = _menu_label_for_owner(item.get("label", ""), tipo_owner, clientes_modo)
                 allowed_items.append({**item, "label": label})
 
             if allowed_items:
@@ -353,7 +379,7 @@ router = APIRouter(prefix="/ui", tags=["UI"])
 
 
 @router.get("/menu")
-def get_menu(user: User = Depends(get_current_user)):
+def get_menu(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """
     Retorna o menu baseado no nível do usuário (role) e tipo do owner (base/subbase).
     Usa get_current_user diretamente, garantindo compatibilidade com /auth/me.
@@ -362,6 +388,15 @@ def get_menu(user: User = Depends(get_current_user)):
     ignorar_coleta = bool(getattr(user, "ignorar_coleta", False))
     modo_operacao = getattr(user, "modo_operacao", None) or "codigo"
     tipo_owner = getattr(user, "tipo_owner", None) or "subbase"
+    clientes_modo = getattr(user, "clientes_modo", None) or "bases"
+    sub_base = (getattr(user, "sub_base", None) or "").strip()
+    if sub_base:
+        owner = db.scalar(select(Owner).where(Owner.sub_base == sub_base))
+        if owner is not None:
+            from clientes_modo import clientes_modo_do_owner
+
+            tipo_owner = "base" if (getattr(owner, "tipo_owner", None) or "").strip().lower() == "base" else "subbase"
+            clientes_modo = clientes_modo_do_owner(owner)
     entrada_obrigatoria = bool(getattr(user, "entrada_obrigatoria_habilitada", False))
     conferencia_saida = bool(getattr(user, "conferencia_saida_habilitada", False))
     menu = menu_for_role(
@@ -371,10 +406,12 @@ def get_menu(user: User = Depends(get_current_user)):
         tipo_owner,
         entrada_obrigatoria=entrada_obrigatoria,
         conferencia_saida=conferencia_saida,
+        clientes_modo=clientes_modo,
     )
 
     return {
         "role": role,
         "tipo_owner": tipo_owner,
+        "clientes_modo": clientes_modo,
         "menu": menu
     }

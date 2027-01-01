@@ -32,6 +32,7 @@ MODOS_PARTICIPANTES = {"n", "um"}
 
 
 class OperacaoPoliticas(BaseModel):
+    clientes_modo: str = "bases"
     coleta_habilitada: bool = True
     modo_operacao: str = "codigo"
     bloquear_saida_sem_coleta: bool = False
@@ -44,6 +45,7 @@ class OperacaoPoliticas(BaseModel):
     pix_receber: Optional[str] = None
     pix_receber_tipo: Optional[str] = None
     coleta_participantes_modo: str = "n"
+    ver_prova_entrega_coletora: bool = False
 
 
 class PadroesMotoboyPoliticas(BaseModel):
@@ -77,11 +79,13 @@ class PoliticasOut(BaseModel):
     operacao: OperacaoPoliticas
     padroes_motoboy: PadroesMotoboyPoliticas
     cobertura: CoberturaPoliticas
+    tipo_owner: str = "subbase"
     motoboys_atualizados: Optional[int] = None
     motoboys_sem_perfil: Optional[int] = None
 
 
 class OperacaoPoliticasPatch(BaseModel):
+    clientes_modo: Optional[str] = None
     coleta_habilitada: Optional[bool] = None
     modo_operacao: Optional[str] = None
     bloquear_saida_sem_coleta: Optional[bool] = None
@@ -94,6 +98,7 @@ class OperacaoPoliticasPatch(BaseModel):
     pix_receber: Optional[str] = Field(default=None, max_length=140)
     pix_receber_tipo: Optional[str] = Field(default=None, max_length=20)
     coleta_participantes_modo: Optional[str] = None
+    ver_prova_entrega_coletora: Optional[bool] = None
 
 
 class PadroesMotoboyPatch(BaseModel):
@@ -169,8 +174,11 @@ def _owner_to_out(
     modo_part = (getattr(owner, "coleta_participantes_modo", None) or "n").strip().lower() or "n"
     if modo_part not in MODOS_PARTICIPANTES:
         modo_part = "n"
+    from clientes_modo import clientes_modo_do_owner
+
     return PoliticasOut(
         operacao=OperacaoPoliticas(
+            clientes_modo=clientes_modo_do_owner(owner),
             coleta_habilitada=not bool(owner.ignorar_coleta),
             modo_operacao=(owner.modo_operacao or "codigo").strip().lower() or "codigo",
             bloquear_saida_sem_coleta=bool(getattr(owner, "bloquear_saida_sem_coleta", False)),
@@ -189,6 +197,7 @@ def _owner_to_out(
             pix_receber=(getattr(owner, "pix_receber", None) or "").strip() or None,
             pix_receber_tipo=(getattr(owner, "pix_receber_tipo", None) or "").strip() or None,
             coleta_participantes_modo=modo_part,
+            ver_prova_entrega_coletora=bool(getattr(owner, "ver_prova_entrega_coletora", False)),
         ),
         padroes_motoboy=padroes,
         cobertura=CoberturaPoliticas(
@@ -199,6 +208,7 @@ def _owner_to_out(
             limite_diario_default=int(getattr(owner, "etiqueta_limite_diario_default", None) or 50),
             expiracao_dias=int(getattr(owner, "etiqueta_expiracao_dias", None) or 30),
         ),
+        tipo_owner="base" if (getattr(owner, "tipo_owner", None) or "").strip().lower() == "base" else "subbase",
         motoboys_atualizados=motoboys_atualizados,
         motoboys_sem_perfil=motoboys_sem_perfil,
     )
@@ -260,6 +270,19 @@ def patch_politicas(
 
     if body.operacao:
         op = body.operacao
+        if op.clientes_modo is not None:
+            from clientes_modo import aplicar_clientes_modo, clientes_modo_do_owner
+
+            tipo = (getattr(owner, "tipo_owner", None) or "").strip().lower()
+            if tipo == "base":
+                aplicar_clientes_modo(owner, "sellers")
+            else:
+                modo_cli = (op.clientes_modo or "").strip().lower()
+                if modo_cli not in ("bases", "sellers", "ambos"):
+                    raise HTTPException(422, "clientes_modo deve ser 'bases', 'sellers' ou 'ambos'.")
+                if clientes_modo_do_owner(owner) != modo_cli:
+                    operacao_changed = True
+                aplicar_clientes_modo(owner, modo_cli)
         if op.coleta_habilitada is not None:
             owner.ignorar_coleta = not bool(op.coleta_habilitada)
             operacao_changed = True
@@ -308,6 +331,9 @@ def patch_politicas(
                 )
         if op.devolucao_sub_base_habilitada is not None:
             owner.devolucao_sub_base_habilitada = bool(op.devolucao_sub_base_habilitada)
+            operacao_changed = True
+        if op.ver_prova_entrega_coletora is not None:
+            owner.ver_prova_entrega_coletora = bool(op.ver_prova_entrega_coletora)
             operacao_changed = True
         if "pix_receber" in op.model_fields_set or "pix_receber_tipo" in op.model_fields_set:
             tipo_in = op.pix_receber_tipo if "pix_receber_tipo" in op.model_fields_set else owner.pix_receber_tipo
@@ -370,6 +396,12 @@ def patch_politicas(
 
     if body.cobertura:
         cob = body.cobertura
+        altera_area = cob.regioes is not None or cob.prefixos is not None
+        if altera_area:
+            from clientes_modo import owner_trabalha_com_sellers
+
+            if not owner_trabalha_com_sellers(owner):
+                raise HTTPException(403, "A cobertura só pode ser alterada quando a operação trabalha com sellers.")
         if cob.regioes is not None:
             replace_regioes(
                 db,
@@ -378,6 +410,13 @@ def patch_politicas(
             )
         elif cob.prefixos is not None:
             replace_prefixos(db, sub_base, cob.prefixos)
+        if altera_area:
+            from seller_minimo_service import cobertura_atual_conflita_com_outras, mensagem_conflito_cobertura_operacao
+
+            db.flush()
+            if cobertura_atual_conflita_com_outras(db, sub_base):
+                db.rollback()
+                raise HTTPException(409, mensagem_conflito_cobertura_operacao(db, sub_base))
         if cob.limite_diario_default is not None:
             owner.etiqueta_limite_diario_default = int(cob.limite_diario_default)
         if cob.expiracao_dias is not None:

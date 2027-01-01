@@ -11,14 +11,14 @@ SELECT id_owner, sub_base, username, criado_em
 FROM owner
 WHERE sub_base IN (
     'Giro Express',
-    'GG Express',
-    'WS Ligeirinho',
-    'MEBA',
-    'JCM',
-    'ELAIA',
-    'CPN Express',
+    'GG FLEX',
+    'WS LIGEIRINHO',
+    'Meba express',
+    'JCM EXPRESS',
+    'Elaia',
+    'CPN FLEX',
     'Flash Flex',
-    'Movix'
+    'MOVIX'
 )
 ORDER BY sub_base;
 
@@ -31,32 +31,32 @@ WHERE criado_em IS NULL
 UPDATE owner
 SET criado_em = DATE '2026-11-12'
 WHERE criado_em IS NULL
-  AND sub_base = 'GG Express';
+  AND sub_base = 'GG FLEX';
 
 UPDATE owner
 SET criado_em = DATE '2026-09-08'
 WHERE criado_em IS NULL
-  AND sub_base = 'WS Ligeirinho';
+  AND sub_base = 'WS LIGEIRINHO';
 
 UPDATE owner
 SET criado_em = DATE '2026-10-02'
 WHERE criado_em IS NULL
-  AND sub_base = 'MEBA';
+  AND sub_base = 'Meba express';
 
 UPDATE owner
 SET criado_em = DATE '2026-10-12'
 WHERE criado_em IS NULL
-  AND sub_base = 'JCM';
+  AND sub_base = 'JCM EXPRESS';
 
 UPDATE owner
 SET criado_em = DATE '2026-12-02'
 WHERE criado_em IS NULL
-  AND sub_base = 'ELAIA';
+  AND sub_base = 'Elaia';
 
 UPDATE owner
 SET criado_em = DATE '2026-12-10'
 WHERE criado_em IS NULL
-  AND sub_base = 'CPN Express';
+  AND sub_base = 'CPN FLEX';
 
 UPDATE owner
 SET criado_em = DATE '2026-12-14'
@@ -66,20 +66,20 @@ WHERE criado_em IS NULL
 UPDATE owner
 SET criado_em = DATE '2026-12-12'
 WHERE criado_em IS NULL
-  AND sub_base = 'Movix';
+  AND sub_base = 'MOVIX';
 
 -- 3) Resultado
 SELECT id_owner, sub_base, criado_em
 FROM owner
 WHERE sub_base IN (
     'Giro Express',
-    'GG Express',
-    'WS Ligeirinho',
-    'MEBA',
-    'JCM',
-    'ELAIA',
-    'CPN Express',
+    'GG FLEX',
+    'WS LIGEIRINHO',
+    'Meba express',
+    'JCM EXPRESS',
+    'Elaia',
+    'CPN FLEX',
     'Flash Flex',
-    'Movix'
+    'MOVIX'
 )
 ORDER BY sub_base;

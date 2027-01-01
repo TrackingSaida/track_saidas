@@ -279,18 +279,16 @@ def shopee_callback(
 ):
     host, partner_id, partner_key, _, env = _get_shopee_config()
 
-    frontend_base = (os.getenv("ML_AFTER_CALLBACK", "https://tracking-saidas.com.br/") or "").rstrip("/")
-    success_page = f"{frontend_base}/autenticacao-sucesso.html"
-    from oauth_state_owner import eh_state_onboarding, nome_operacao_exibivel
+    onboarding_ctx = None
     from seller_onboarding_oauth import (
-        gravar_uso_retorno,
+        eh_state_onboarding,
         resolver_state_onboarding,
         url_retorno_invalido,
         url_retorno_onboarding,
         url_sucesso_onboarding,
+        vincular_shopee_onboarding,
     )
 
-    onboarding_ctx = None
     if eh_state_onboarding(state):
         try:
             onboarding_ctx = resolver_state_onboarding(db, state)
@@ -356,30 +354,54 @@ def shopee_callback(
     if expires_in:
         expires_at = datetime.utcnow() + timedelta(seconds=int(expires_in))
 
-    if eh_state_onboarding(sub_base_val):
-        return RedirectResponse(url=f"{success_page}?shopee=erro&erro=1", status_code=302)
+    ja_autenticado = False
+    if shop_id:
+        from seller_minimo_service import cobertura_conflita_shopee, detalhe_conflito_loja, shopee_ja_autenticado
 
-    if onboarding_ctx is not None:
-        from seller_onboarding_bind import cobertura_conflita_shopee, detalhe_conflito_loja
-
-        if cobertura_conflita_shopee(db, int(shop_id), sub_base_val or ""):
+        ja_autenticado = bool(shopee_ja_autenticado(db, int(shop_id)))
+        if (sub_base_val or "") and cobertura_conflita_shopee(db, int(shop_id), sub_base_val or ""):
+            shop_name = _fetch_shop_name(host, partner_id, partner_key, int(shop_id), access_token)
             detalhe = detalhe_conflito_loja(
-                db, sub_base_val or "", canal="shopee", canal_id=int(shop_id)
+                db,
+                sub_base_val or "",
+                canal="shopee",
+                canal_id=int(shop_id),
+                nickname=shop_name,
+            ) or {}
+            loja = detalhe.get("loja") or shop_name or f"Shopee {int(shop_id)}"
+            areas = detalhe.get("areas") or ""
+            if onboarding_ctx is not None:
+                try:
+                    return RedirectResponse(
+                        url=url_retorno_onboarding(
+                            onboarding_ctx,
+                            shopee="erro",
+                            motivo="cobertura",
+                            loja=loja,
+                            areas=areas,
+                        ),
+                        status_code=302,
+                    )
+                except ValueError:
+                    return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
+            frontend_base = (os.getenv("ML_AFTER_CALLBACK", "https://tracking-saidas.com.br/") or "").rstrip("/")
+            return RedirectResponse(
+                url=(
+                    f"{frontend_base}/tracking-autenticacao.html?shopee=erro&motivo=cobertura"
+                    f"&loja={quote(loja, safe='')}&areas={quote(areas, safe='')}"
+                ),
+                status_code=302,
             )
-            try:
-                gravar_uso_retorno(db, onboarding_ctx)
+        if onboarding_ctx is None and (sub_base_val or ""):
+            owner = db.scalar(select(Owner).where(Owner.sub_base == sub_base_val))
+            from clientes_modo import owner_trabalha_com_sellers
+
+            if owner is not None and not owner_trabalha_com_sellers(owner):
+                frontend_base = (os.getenv("ML_AFTER_CALLBACK", "https://tracking-saidas.com.br/") or "").rstrip("/")
                 return RedirectResponse(
-                    url=url_retorno_onboarding(
-                        onboarding_ctx,
-                        shopee="erro",
-                        motivo="cobertura",
-                        loja=detalhe.get("loja") or f"Shopee {int(shop_id)}",
-                        areas=detalhe.get("areas") or "",
-                    ),
+                    url=f"{frontend_base}/tracking-autenticacao.html?shopee=erro&motivo=modo",
                     status_code=302,
                 )
-            except ValueError:
-                return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
 
     # Uma conexão por (loja, sub_base): outra base autorizando a mesma loja não toma a conexão existente.
     existente = (
@@ -413,73 +435,103 @@ def shopee_callback(
         db.refresh(token)
         record = token
 
+    from seller_minimo_service import replicar_tokens_shopee
+
+    replicar_tokens_shopee(
+        db,
+        int(shop_id),
+        record.access_token,
+        record.refresh_token,
+        record.expires_at,
+    )
+    db.commit()
+
     # Buscar nome da loja (Get Shop Info) para exibir no front como no ML
     shop_name = _fetch_shop_name(host, partner_id, partner_key, shop_id, access_token)
     if shop_name:
         record.shop_name = shop_name
         db.commit()
 
-    if onboarding_ctx is not None:
-        from seller_onboarding_bind import vincular_shopee_onboarding
+    if onboarding_ctx is None and sub_base_val:
+        from seller_onboarding_oauth import eh_state_onboarding as _eh_sc1_bind
 
+        if not _eh_sc1_bind(state) and not _eh_sc1_bind(sub_base_val):
+            try:
+                from seller_minimo_service import vincular_shopee_apos_autenticacao
+
+                vincular_shopee_apos_autenticacao(
+                    db,
+                    sub_base_val,
+                    int(shop_id),
+                    nickname=getattr(record, "shop_name", None) or shop_name,
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
+
+    frontend_base = (os.getenv("ML_AFTER_CALLBACK", "https://tracking-saidas.com.br/") or "").rstrip("/")
+    success_page = f"{frontend_base}/autenticacao-sucesso.html"
+    params = ["shopee=ok"]
+    from seller_onboarding_oauth import eh_state_onboarding as _eh_sc1
+    from seller_onboarding_oauth import nome_operacao_exibivel
+
+    if sub_base_val and not _eh_sc1(sub_base_val):
+        params.append("sub_base=" + quote(sub_base_val, safe=""))
+        owner = db.scalar(select(Owner).where(Owner.sub_base == sub_base_val))
+        if owner:
+            nome_ok = nome_operacao_exibivel(getattr(owner, "nome_fantasia", None))
+            if nome_ok:
+                params.append("nome_fantasia=" + quote(nome_ok, safe=""))
+    params.append("_t=" + str(int(time.time())))
+    success_url = success_page + "?" + "&".join(params)
+    if onboarding_ctx is not None:
         vinculado = False
         try:
             vinculado = bool(
                 vincular_shopee_onboarding(
-                    db,
-                    onboarding_ctx,
-                    int(shop_id),
-                    nickname=getattr(record, "shop_name", None),
+                    db, onboarding_ctx, int(shop_id), nickname=getattr(record, "shop_name", None)
                 )
             )
         except Exception:
             db.rollback()
         if not vinculado:
             db.rollback()
-            if not existente:
+            if existente is None:
                 orfas = (
                     db.query(ShopeeToken)
-                    .filter(
-                        ShopeeToken.sub_base == sub_base_val,
-                        ShopeeToken.shop_id == int(shop_id),
-                        ShopeeToken.id_base.is_(None),
-                    )
+                    .filter(ShopeeToken.sub_base == sub_base_val, ShopeeToken.shop_id == int(shop_id), ShopeeToken.id_base.is_(None))
                     .all()
                 )
                 for orfa in orfas:
                     db.delete(orfa)
                 db.commit()
+        from seller_onboarding_oauth import uso_token_do_ctx
+
+        uso_token_do_ctx(onboarding_ctx)
+        db.add(onboarding_ctx.uso)
+        db.commit()
         try:
-            gravar_uso_retorno(db, onboarding_ctx)
             params_sucesso = {
                 "shopee": "ok" if vinculado else "erro",
                 "seller_name": getattr(record, "shop_name", None) or "",
             }
-            if vinculado and existente:
+            if vinculado and ja_autenticado:
                 params_sucesso["ja"] = "1"
             if sub_base_val:
-                owner = db.scalar(select(Owner).where(Owner.sub_base == sub_base_val))
-                nome_fantasia = nome_operacao_exibivel(getattr(owner, "nome_fantasia", None) if owner else None)
-                if nome_fantasia:
-                    params_sucesso["nome_fantasia"] = nome_fantasia
+                owner_sucesso = db.scalar(select(Owner).where(Owner.sub_base == sub_base_val))
+                nome_ok = nome_operacao_exibivel(
+                    getattr(owner_sucesso, "nome_fantasia", None) if owner_sucesso else None
+                )
+                if nome_ok:
+                    params_sucesso["nome_fantasia"] = nome_ok
             return RedirectResponse(
                 url=url_sucesso_onboarding(onboarding_ctx, success_page, **params_sucesso),
                 status_code=302,
             )
         except ValueError:
             return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
-
-    params = ["shopee=ok"]
-    sub_exibivel = nome_operacao_exibivel(sub_base_val)
-    if sub_exibivel:
-        params.append("sub_base=" + quote(sub_exibivel, safe=""))
-        owner = db.scalar(select(Owner).where(Owner.sub_base == sub_exibivel))
-        if owner:
-            nome_fantasia = nome_operacao_exibivel(getattr(owner, "nome_fantasia", None))
-            if nome_fantasia:
-                params.append("nome_fantasia=" + quote(nome_fantasia, safe=""))
-    params.append("_t=" + str(int(time.time())))
-    success_url = success_page + "?" + "&".join(params)
+    if eh_state_onboarding(state) or eh_state_onboarding(sub_base_val):
+        return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
     return RedirectResponse(url=success_url, status_code=302)
 
 
@@ -545,6 +597,15 @@ def refresh_shopee_token(db: Session, token: ShopeeToken, *, force: bool = False
         expires_in = data.get("expire_in") or data.get("expires_in")
         if expires_in is not None:
             token.expires_at = _utcnow() + timedelta(seconds=int(expires_in))
+        from seller_minimo_service import replicar_tokens_shopee
+
+        replicar_tokens_shopee(
+            db,
+            int(token.shop_id),
+            token.access_token,
+            token.refresh_token,
+            token.expires_at,
+        )
         db.commit()
         logger.info(
             "refresh_shopee_token: renovado shop_id=%s expira_em=%s",
@@ -584,6 +645,9 @@ def shopee_sellers(
 ):
     if user.role not in (0, 1):
         raise HTTPException(403, "Acesso restrito a root e admin.")
+    from clientes_modo import exigir_staff_trabalha_sellers
+
+    exigir_staff_trabalha_sellers(db, user)
     sub_base = getattr(user, "sub_base", None)
     todos = (
         db.query(ShopeeToken)
@@ -632,15 +696,19 @@ def shopee_sellers(
             "user_nickname_shopee": shop_name,
             "status": status,
             "criado_em": tk.criado_em.isoformat() if tk.criado_em else None,
-            "id_base": tk.id_base if tk.id_base in nomes_base else None,
-            "base_nome": nomes_base.get(tk.id_base),
+            "id_base": tk.id_base,
+            "base_nome": (nomes_base.get(tk.id_base) or "").strip() or None,
         })
     return result
 
 
-def _exigir_admin_sub_base(user: User) -> str:
+def _exigir_admin_sub_base(user: User, db: Optional[Session] = None) -> str:
     if user.role not in (0, 1):
         raise HTTPException(403, "Acesso restrito a root e admin.")
+    if db is not None:
+        from clientes_modo import exigir_staff_trabalha_sellers
+
+        exigir_staff_trabalha_sellers(db, user)
     sub_base = (getattr(user, "sub_base", None) or "").strip()
     if not sub_base:
         raise HTTPException(400, "Usuário sem sub_base.")
@@ -677,7 +745,7 @@ def shopee_vincular_seller(
     db: Session = Depends(get_db),
 ):
     """Associa (ou desassocia, com id_base=null) a loja Shopee a um seller cadastrado da mesma sub_base."""
-    sub_base = _exigir_admin_sub_base(user)
+    sub_base = _exigir_admin_sub_base(user, db)
     tokens = _tokens_da_loja(db, sub_base, shop_id)
     if not tokens:
         raise HTTPException(404, "Loja Shopee não conectada a esta sub_base.")
@@ -686,6 +754,9 @@ def shopee_vincular_seller(
         base_row = _base_vinculada(db, sub_base, body.id_base)
         if base_row is None:
             raise HTTPException(404, "Seller cadastrado não encontrado nesta sub_base.")
+        from base_parceira_service import recusar_autenticacao_se_parceira
+
+        recusar_autenticacao_se_parceira(base_row)
         conflito = (
             db.query(ShopeeToken)
             .filter(
@@ -713,8 +784,25 @@ def shopee_vincular_seller(
             )
     for tk in tokens:
         tk.id_base = body.id_base
+    if base_row is not None:
+        from base_parceira_service import desmarcar_se_autenticou
+
+        desmarcar_se_autenticou(db, base_row)
     db.commit()
     return {"shop_id": shop_id, "id_base": body.id_base, "base_nome": base_row.base if base_row else None}
+
+
+@router.delete("/sellers/{shop_id:int}")
+def shopee_remover_autenticacao(
+    shop_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Remove a autenticação Shopee desta sub_base. Não apaga o seller nem outra operação."""
+    sub_base = _exigir_admin_sub_base(user, db)
+    from autenticacao_conexao_service import remover_autenticacao_shopee
+
+    return remover_autenticacao_shopee(db, sub_base, shop_id)
 
 
 # -------------------------------------------------
@@ -735,7 +823,7 @@ def shopee_envios_seller(
     from cobertura_cep_service import cep_coberto, list_prefixos_ativos
     from shopee_int_service import ShopeeApiError, listar_pedidos_pendentes, saidas_existentes_por_pedido
 
-    sub_base = _exigir_admin_sub_base(user)
+    sub_base = _exigir_admin_sub_base(user, db)
     tokens = _tokens_da_loja(db, sub_base, shop_id)
     if not tokens:
         raise HTTPException(404, "Loja Shopee não conectada a esta sub_base.")
@@ -767,13 +855,13 @@ def shopee_sync_envios(
     max_pedidos: int = Query(300, ge=50, le=1000),
 ):
     """
-    Para cada loja Shopee vinculada a um seller cadastrado, importa pedidos prontos para coleta
-    (canal de entrega da base) como saídas aguardando coleta. Loja sem vínculo é pulada
-    com motivo "sem_vinculo".
+    Para cada loja Shopee autenticada da sub_base, importa pedidos prontos para coleta
+    (canal de entrega da base) como saídas aguardando coleta. Sem vínculo manual,
+    o cadastro mínimo nasce do shop_id.
     """
     from shopee_int_service import sync_envios_sub_base
 
-    sub_base = _exigir_admin_sub_base(user)
+    sub_base = _exigir_admin_sub_base(user, db)
     if shop_id is not None and not _tokens_da_loja(db, sub_base, shop_id):
         raise HTTPException(404, "Loja Shopee não conectada a esta sub_base.")
     return sync_envios_sub_base(

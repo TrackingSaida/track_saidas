@@ -24,6 +24,13 @@ from saida_operacional_pure import rotulo_situacao
 STATUS_NA_BASE = "NA_BASE"
 STATUS_SAIU_PARA_ENTREGA = "SAIU_PARA_ENTREGA"
 STATUS_AGUARDANDO_CONFIRMACAO_SAIDA = "AGUARDANDO_CONFIRMACAO_SAIDA"
+STATUS_ENVIADO_PARA_BASE = "ENVIADO_PARA_BASE"
+STATUS_SAIDA_REMOVIVEL = (
+    STATUS_SAIU_PARA_ENTREGA,
+    STATUS_AGUARDANDO_CONFIRMACAO_SAIDA,
+    STATUS_ENVIADO_PARA_BASE,
+    "saiu",
+)
 STATUS_EM_ROTA = "EM_ROTA"
 STATUS_ENTREGUE = "ENTREGUE"
 STATUS_AUSENTE = "AUSENTE"
@@ -45,6 +52,12 @@ def normalizar_status_saida(raw: Optional[str]) -> str:
         return "coletado"
     if lower == "aguardando_coleta":
         return "aguardando_coleta"
+    if lower in ("enviado_sub_base", "enviado à sub-base", "enviado a sub-base"):
+        return "ENVIADO_SUB_BASE"
+    if lower in ("enviado_para_base", "enviado para a base", "enviado para base"):
+        return "ENVIADO_PARA_BASE"
+    if lower in ("recebido_transportadora", "recebido da transportadora"):
+        return "RECEBIDO_TRANSPORTADORA"
     if lower in ("não coletado", "nao coletado", "não coletada", "nao coletada"):
         return "não coletado"
     if lower in ("na_base", "na base"):
@@ -86,6 +99,7 @@ EVENTOS_LEITURA_SAIDA = {
     "scan",
     "lancar_avulso",
     "nova_saida_mesmo_entregador",
+    "enviado_para_base",
 }
 EVENTOS_CRIACAO_PACOTE = {
     "entrada_base",
@@ -93,6 +107,7 @@ EVENTOS_CRIACAO_PACOTE = {
     "leitura_saida",
     "scan",
     "lancar_avulso",
+    "enviado_para_base",
     "criado_coleta",
     "etiqueta_gerada",
     "ml_int_sync",
@@ -113,11 +128,7 @@ def _detectar_fluxo(saida: Saida) -> Optional[str]:
         return FLUXO_COLETA
     if status == STATUS_NA_BASE or status == "NA_BASE":
         return FLUXO_ENTRADA
-    if status in (
-        STATUS_SAIU_PARA_ENTREGA,
-        STATUS_AGUARDANDO_CONFIRMACAO_SAIDA,
-        "saiu",
-    ):
+    if status in STATUS_SAIDA_REMOVIVEL:
         return FLUXO_SAIDA
     return None
 
@@ -234,6 +245,20 @@ def _fechamento_bloqueia_remocao(db: Session, *, saida: Saida) -> Optional[str]:
         ).all()
         if any(normalizar_status_fechamento(st) == STATUS_PAGO for st in status_motoboy):
             return "Pacote pertence a um período com fechamento do entregador já pago e não pode mais ser alterado."
+    rid = getattr(saida, "repasse_base_id", None)
+    if rid is not None:
+        from models import BaseRepasseFechamento
+
+        status_repasse = db.scalars(
+            select(BaseRepasseFechamento.status).where(
+                BaseRepasseFechamento.sub_base == sub_base,
+                BaseRepasseFechamento.id_base == int(rid),
+                BaseRepasseFechamento.periodo_inicio <= data_op,
+                BaseRepasseFechamento.periodo_fim >= data_op,
+            )
+        ).all()
+        if any((st or "").strip().upper() == "PAGO" for st in status_repasse):
+            return "Pacote pertence a um período com repasse da base já pago e não pode mais ser alterado."
     return None
 
 
@@ -389,11 +414,7 @@ def avaliar_remocao_leitura(
         db, id_saida=saida.id_saida, eventos=EVENTOS_LEITURA_SAIDA
     )
     status_norm = normalizar_status_saida(saida.status)
-    if status_norm not in (
-        STATUS_SAIU_PARA_ENTREGA,
-        STATUS_AGUARDANDO_CONFIRMACAO_SAIDA,
-        "saiu",
-    ):
+    if status_norm not in STATUS_SAIDA_REMOVIVEL:
         return {
             "pode_remover": False,
             "motivo_bloqueio": f"Pacote já está em fluxo posterior ({rotulo_situacao(saida.status)}).",
@@ -768,6 +789,8 @@ def remover_leitura_por_id(
     saida.motoboy_id = None
     saida.entregador_id = None
     saida.entregador = None
+    if hasattr(saida, "repasse_base_id"):
+        saida.repasse_base_id = None
     db.commit()
     invalidate_listar_cache(sub_base)
     return {
@@ -791,6 +814,7 @@ def localizar_saida_para_remocao(
     base_nome: Optional[str] = None,
     data_operacao: Optional[date] = None,
     motoboy_id: Optional[int] = None,
+    repasse_base_id: Optional[int] = None,
 ) -> Optional[Saida]:
     codigo_norm, _, _ = normalize_codigo(codigo.strip(), strict_qr=False)
     if not codigo_norm:
@@ -825,14 +849,17 @@ def localizar_saida_para_remocao(
         )
     elif fluxo == FLUXO_SAIDA:
         if motoboy_id is None:
-            raise HTTPException(
-                422,
-                {
-                    "code": "MOTOBOY_OBRIGATORIO",
-                    "message": "Selecione o motoboy para remover a leitura de saída.",
-                },
-            )
-        stmt = stmt.where(Saida.motoboy_id == int(motoboy_id))
+            if repasse_base_id is None:
+                raise HTTPException(
+                    422,
+                    {
+                        "code": "DESTINO_OBRIGATORIO",
+                        "message": "Selecione o motoboy ou a base que entrega para remover a leitura de saída.",
+                    },
+                )
+            stmt = stmt.where(Saida.repasse_base_id == int(repasse_base_id))
+        else:
+            stmt = stmt.where(Saida.motoboy_id == int(motoboy_id))
     else:
         raise HTTPException(422, {"code": "FLUXO_INVALIDO", "message": "Fluxo inválido."})
 
@@ -850,6 +877,7 @@ def remover_leitura_por_codigo(
     base_nome: Optional[str] = None,
     data_operacao: Optional[date] = None,
     motoboy_id: Optional[int] = None,
+    repasse_base_id: Optional[int] = None,
     motivo: Optional[str] = None,
 ) -> dict[str, Any]:
     fluxo_norm = (fluxo or "").strip().lower()
@@ -865,6 +893,7 @@ def remover_leitura_por_codigo(
         base_nome=base_nome,
         data_operacao=data_operacao,
         motoboy_id=motoboy_id,
+        repasse_base_id=repasse_base_id,
     )
     if saida is None:
         raise HTTPException(
@@ -897,11 +926,7 @@ def remover_leitura_por_codigo(
                 "codigo": saida.codigo,
             },
         )
-    if fluxo_norm == FLUXO_SAIDA and status not in (
-        STATUS_SAIU_PARA_ENTREGA,
-        STATUS_AGUARDANDO_CONFIRMACAO_SAIDA,
-        "saiu",
-    ):
+    if fluxo_norm == FLUXO_SAIDA and status not in STATUS_SAIDA_REMOVIVEL:
         raise HTTPException(
             409,
             {

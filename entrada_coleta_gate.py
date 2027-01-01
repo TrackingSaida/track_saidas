@@ -49,7 +49,7 @@ def rejeitar_entrada_sem_coleta(
     if not existe:
         return {"code": "NAO_COLETADO", "message": MSG_NAO_COLETADO}
     st = (status_norm or "").strip()
-    if st == STATUS_COLETADO or st.upper() == STATUS_NA_BASE:
+    if st == STATUS_COLETADO or st.upper() in (STATUS_NA_BASE, "RECEBIDO_TRANSPORTADORA"):
         return None
     if st.upper() == "ETIQUETADO" or st == "aguardando_coleta":
         return {"code": "NAO_COLETADO", "message": MSG_NAO_COLETADO}

@@ -216,11 +216,13 @@ from auth import router as auth_router
 from saidas_routes import router as saidas_router, pedidos_router
 from owner_routes import router as owners_router
 from base import router as base_router
+from base_repasse_routes import router as base_repasse_router
 from coletas import router as coletas_router
 from coleta_operacional_routes import router as coleta_operacional_router
 from base_fechamento_routes import router as base_fechamento_router
 from routes_ui import router as ui_router
 from ml_int_routes import router as ml_int_router
+from hub_routes import router as hub_router
 from signup_routes import router as signup_router
 from shopee_routes import router as shopee_router
 from logs import router as logs_router
@@ -251,6 +253,15 @@ from motoboy_convite_routes import (
     admin_router as motoboy_convite_admin_router,
     public_router as motoboy_convite_public_router,
 )
+from seller_convite_routes import (
+    admin_router as seller_convite_admin_router,
+    public_router as seller_convite_public_router,
+)
+from cobertura_mapa_routes import router as cobertura_mapa_router
+from hub_sub_base_routes import (
+    admin_router as hub_sub_base_admin_router,
+    public_router as hub_sub_base_public_router,
+)
 from pesquisa_routes import (
     admin_router as pesquisa_admin_router,
     public_router as pesquisa_public_router,
@@ -258,6 +269,9 @@ from pesquisa_routes import (
 
 app.include_router(cep_router, prefix=API_PREFIX)
 app.include_router(ml_int_router, prefix=API_PREFIX)
+app.include_router(hub_router, prefix=API_PREFIX)
+app.include_router(hub_sub_base_admin_router, prefix=API_PREFIX)
+app.include_router(hub_sub_base_public_router, prefix=API_PREFIX)
 app.include_router(etiquetas_router, prefix=API_PREFIX)
 app.include_router(envio_proprio_router, prefix=API_PREFIX)
 app.include_router(contabilidade_router, prefix=API_PREFIX)
@@ -290,9 +304,13 @@ app.include_router(mobile_telemetry_router, prefix=API_PREFIX)
 app.include_router(upload_router, prefix=API_PREFIX)
 app.include_router(owners_router, prefix=API_PREFIX)
 app.include_router(base_router, prefix=API_PREFIX)
+app.include_router(base_repasse_router, prefix=API_PREFIX)
 app.include_router(signup_router, prefix=API_PREFIX)
 app.include_router(motoboy_convite_public_router, prefix=API_PREFIX)
 app.include_router(motoboy_convite_admin_router, prefix=API_PREFIX)
+app.include_router(seller_convite_public_router, prefix=API_PREFIX)
+app.include_router(seller_convite_admin_router, prefix=API_PREFIX)
+app.include_router(cobertura_mapa_router, prefix=API_PREFIX)
 app.include_router(pesquisa_public_router, prefix=API_PREFIX)
 app.include_router(pesquisa_admin_router, prefix=API_PREFIX)
 app.include_router(shopee_router, prefix=API_PREFIX)

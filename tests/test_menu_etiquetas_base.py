@@ -85,9 +85,17 @@ def test_menu_fechamento_bases_vira_sellers_quando_base():
 
 
 def test_menu_autenticacao_oculto_subbase_admin():
-    """Autenticação continua base_only para admin."""
+    """Autenticação some quando a operação trabalha só com bases."""
     assert "Autenticação" not in _labels(menu_for_role(1, tipo_owner="subbase"))
+    assert "Autenticação" not in _labels(menu_for_role(1, tipo_owner="subbase", clientes_modo="bases"))
 
 
 def test_menu_autenticacao_visivel_base_admin():
     assert "Autenticação" in _labels(menu_for_role(1, tipo_owner="base"))
+    assert "Autenticação" in _labels(menu_for_role(1, tipo_owner="subbase", clientes_modo="sellers"))
+    assert "Autenticação" in _labels(menu_for_role(1, tipo_owner="subbase", clientes_modo="ambos"))
+
+
+def test_menu_labels_modo_ambos_usa_cliente():
+    labels = _labels(menu_for_role(1, tipo_owner="subbase", clientes_modo="ambos", ignorar_coleta=False))
+    assert "Clientes" in labels or "Fechamento de clientes" in labels

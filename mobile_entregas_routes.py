@@ -4764,6 +4764,29 @@ def scan_codigo(
             Saida.sub_base == sub_base,
         )
     )
+    from hub_ownership import checar_propriedade_bipagem
+
+    bloqueio_hub = checar_propriedade_bipagem(
+        db,
+        sub_base=sub_base,
+        codigo=codigo,
+        qr_payload_raw=qr_payload_raw,
+        saida_local=saida,
+    )
+    if bloqueio_hub is not None:
+        return bloqueio_hub
+    from hub_copia import STATUS_RECEBIDO_TRANSPORTADORA, garantir_copia_leitura
+
+    saida = garantir_copia_leitura(
+        db,
+        sub_base=sub_base,
+        codigo=codigo,
+        saida_local=saida,
+        status_inicial=STATUS_RECEBIDO_TRANSPORTADORA,
+        username=getattr(user, "username", None),
+        user_id=getattr(user, "id", None),
+        qr_payload_raw=qr_payload_raw,
+    )
 
     # Resolve flags do Owner 1x (JWT pode estar desatualizado).
     cache_key = "_politicas_saida_resolved"
@@ -4967,6 +4990,37 @@ def scan_codigo(
                 "motoboy_nome": _nome_motoboy_atual(db, saida) or saida.entregador or "",
                 "conflito": False,
                 "message": "Pedido encerrado pelo sistema. Confirme para abrir nova saída.",
+            },
+        )
+
+    if status_norm == "ENVIADO_PARA_BASE" or getattr(saida, "repasse_base_id", None) is not None:
+        from base_parceira_service import nome_base_repasse
+
+        nome_base = nome_base_repasse(db, getattr(saida, "repasse_base_id", None)) or "a base"
+        registrar_log_leitura_critico(
+            sub_base=sub_base,
+            username=getattr(user, "username", None),
+            origem=origem,
+            tipo="saida",
+            codigo=saida.codigo,
+            resultado="enviado_para_base",
+            role=role,
+            motoboy_id=motoboy_id,
+            id_saida=saida.id_saida,
+            origem_app="mobile",
+            endpoint="/mobile/scan",
+            db=db,
+        )
+        return JSONResponse(
+            status_code=409,
+            content={
+                "code": "ENVIADO_PARA_BASE",
+                "id_saida": saida.id_saida,
+                "status_atual": saida.status,
+                "repasse_base_id": getattr(saida, "repasse_base_id", None),
+                "base": nome_base,
+                "conflito": False,
+                "message": f"Pedido já foi enviado para {nome_base}.",
             },
         )
 
@@ -5179,6 +5233,22 @@ def scan_codigo(
             status_code=422,
             content=_status_finalizado_detail(saida, status_norm),
         )
+    if status_norm == "ENVIADO_PARA_BASE" or getattr(saida, "repasse_base_id", None) is not None:
+        from base_parceira_service import nome_base_repasse
+
+        nome_base = nome_base_repasse(db, getattr(saida, "repasse_base_id", None)) or "a base"
+        return JSONResponse(
+            status_code=409,
+            content={
+                "code": "ENVIADO_PARA_BASE",
+                "id_saida": saida.id_saida,
+                "status_atual": saida.status,
+                "repasse_base_id": getattr(saida, "repasse_base_id", None),
+                "base": nome_base,
+                "conflito": False,
+                "message": f"Pedido já foi enviado para {nome_base}.",
+            },
+        )
     if status_norm not in (
         STATUS_SAIU_PARA_ENTREGA,
         STATUS_EM_ROTA,
@@ -5186,6 +5256,8 @@ def scan_codigo(
         "saiu",
         STATUS_AUSENTE,
     ):
+        from hub_flex import flex_aplicavel, registrar_coleta_implicita
+
         gate = avaliar_prerequisito_saida(
             coleta_habilitada=coleta_habilitada,
             entrada_habilitada=entrada_habilitada,
@@ -5193,9 +5265,18 @@ def scan_codigo(
             status_norm=status_norm,
             ja_em_rota_ou_saida=False,
             exigir_coleta_antes_da_entrada=exigir_coleta_antes_da_entrada,
+            pacote_integrado_flex=flex_aplicavel(saida),
         )
         if gate:
             return JSONResponse(status_code=422, content=gate)
+        if status_norm == "aguardando_coleta" and flex_aplicavel(saida):
+            registrar_coleta_implicita(
+                db,
+                saida,
+                origem="saida",
+                user_id=getattr(user, "id", None),
+                status_anterior=status_norm,
+            )
     if (
         status_norm in (
             STATUS_SAIU_PARA_ENTREGA,
@@ -5655,6 +5736,18 @@ def assumir_entrega(
         raise HTTPException(status_code=422, detail=_status_finalizado_detail(s, status_norm))
     if _status_esta_finalizado(status_norm) and status_norm != STATUS_ENTREGUE:
         raise HTTPException(status_code=422, detail=_status_finalizado_detail(s, status_norm))
+    if status_norm == "ENVIADO_PARA_BASE" or getattr(s, "repasse_base_id", None) is not None:
+        from base_parceira_service import nome_base_repasse
+
+        nome_base = nome_base_repasse(db, getattr(s, "repasse_base_id", None)) or "a base"
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "ENVIADO_PARA_BASE",
+                "id_saida": s.id_saida,
+                "message": f"Pedido já foi enviado para {nome_base}.",
+            },
+        )
 
     role = _role_int(user)
     staff = _is_staff_entrega_role(role)
