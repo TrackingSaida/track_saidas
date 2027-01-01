@@ -19,6 +19,7 @@ from seller_onboarding_oauth import (
     url_onboarding,
     url_retorno_invalido,
     url_retorno_onboarding,
+    url_sucesso_onboarding,
 )
 from seller_onboarding_oauth import OnboardingOAuth
 from types import SimpleNamespace
@@ -73,6 +74,7 @@ def test_state_onboarding_nao_e_nome_de_operacao():
 
 def test_callback_ml_valida_state_antes_de_trocar_code():
     texto = (ROOT / "ml_int_routes.py").read_text(encoding="utf-8")
+    assert "url_sucesso_onboarding" in texto
     assert "url_retorno_onboarding" in texto
     assert "url_retorno_invalido" in texto
     assert "if eh_state_onboarding(state):" in texto
@@ -82,6 +84,7 @@ def test_callback_ml_valida_state_antes_de_trocar_code():
 
 def test_callback_shopee_valida_state_antes_de_trocar_code():
     texto = (ROOT / "shopee_routes.py").read_text(encoding="utf-8")
+    assert "url_sucesso_onboarding" in texto
     assert "url_retorno_onboarding" in texto
     assert "url_retorno_invalido" in texto
     assert "if eh_state_onboarding(state):" in texto
@@ -200,6 +203,30 @@ def test_cobertura_confirm_aceita_pular_e_regioes():
     assert body.regioes == ["zona-central", "osasco-1"]
 
 
+def test_sucesso_onboarding_abre_pagina_com_continuar():
+    ctx = OnboardingOAuth(
+        convite=SimpleNamespace(token="convite"),
+        uso=SimpleNamespace(
+            uso_token="uso-fluxo",
+            retorno_origem="https://rotevo-web-homol.onrender.com",
+        ),
+        sub_base="RUB_TEST1",
+        id_base=10,
+        token="convite",
+    )
+    url = url_sucesso_onboarding(
+        ctx,
+        "https://rotevo-app.com.br/autenticacao-sucesso.html",
+        shopee="ok",
+    )
+    assert url.startswith("https://rotevo-app.com.br/autenticacao-sucesso.html?")
+    assert "continuar=1" in url
+    assert "retorno=https%3A%2F%2Frotevo-web-homol.onrender.com" in url
+    assert "c=convite" in url
+    assert "u=uso-fluxo" in url
+    assert "shopee=ok" in url
+
+
 def test_pagina_sucesso_nao_mostra_state_nem_decodifica_duas_vezes():
     html = (WEB / "autenticacao-sucesso.html").read_text(encoding="utf-8")
     assert 'nome.indexOf("sc1.") === 0' in html
@@ -207,6 +234,13 @@ def test_pagina_sucesso_nao_mostra_state_nem_decodifica_duas_vezes():
     assert "decodeURIComponent(subBase" not in html
     assert "decodeURIComponent(sellerName" not in html
     assert "nomeEl.textContent" in html
+    assert 'id="authCtaContinuar"' in html
+    assert "Continuar cadastro" in html
+    assert "origemRetornoSegura" in html
+    assert "https://evil.example" not in html
+    assert 'params.get("continuar") !== "1"' in html
+    assert "if (continuarUrl)" in html
+    assert "window.location.href = continuarUrl" in html
 
 
 def test_wizard_tem_voltar_avancar_e_pular_cobertura():
@@ -230,7 +264,11 @@ def test_wizard_tem_voltar_avancar_e_pular_cobertura():
     assert "Autentique pelo menos uma loja para continuar." in js
     assert "if (!token)" in js
     assert "Não foi possível concluir a autenticação da loja." in js
-    assert 'onboarding-seller.js?v=13' in html
+    assert 'onboarding-seller.js?v=14' in html
+    assert 'id="btnVerificarLoja"' in html
+    assert "Já autorizei. Verificar autenticação" in html
+    assert "btnVerificarLoja" in js
+    assert "A autorização ainda não foi concluída." in js
     assert "visibilitychange" in js
     assert "if (lojaOk) return;" in js
     assert "primeiraCarga" in js

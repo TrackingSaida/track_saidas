@@ -285,6 +285,7 @@ def shopee_callback(
         resolver_state_onboarding,
         url_retorno_invalido,
         url_retorno_onboarding,
+        url_sucesso_onboarding,
         vincular_shopee_onboarding,
     )
 
@@ -510,13 +511,21 @@ def shopee_callback(
         db.add(onboarding_ctx.uso)
         db.commit()
         try:
+            params_sucesso = {
+                "shopee": "ok" if vinculado else "erro",
+                "seller_name": getattr(record, "shop_name", None) or "",
+            }
             if vinculado and ja_autenticado:
-                return RedirectResponse(
-                    url=url_retorno_onboarding(onboarding_ctx, shopee="ok", ja="1"),
-                    status_code=302,
+                params_sucesso["ja"] = "1"
+            if sub_base_val:
+                owner_sucesso = db.scalar(select(Owner).where(Owner.sub_base == sub_base_val))
+                nome_ok = nome_operacao_exibivel(
+                    getattr(owner_sucesso, "nome_fantasia", None) if owner_sucesso else None
                 )
+                if nome_ok:
+                    params_sucesso["nome_fantasia"] = nome_ok
             return RedirectResponse(
-                url=url_retorno_onboarding(onboarding_ctx, shopee="ok" if vinculado else "erro"),
+                url=url_sucesso_onboarding(onboarding_ctx, success_page, **params_sucesso),
                 status_code=302,
             )
         except ValueError:

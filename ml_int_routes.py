@@ -127,6 +127,7 @@ def ml_int_callback(
         resolver_state_onboarding,
         url_retorno_invalido,
         url_retorno_onboarding,
+        url_sucesso_onboarding,
         vincular_ml_onboarding,
     )
 
@@ -312,12 +313,15 @@ def ml_int_callback(
         db.add(onboarding_ctx.uso)
         db.commit()
         try:
+            params_sucesso = {
+                "ml": "ok" if vinculado else "erro",
+                "nome_fantasia": nome_fantasia or "",
+                "seller_name": nickname or "",
+            }
             if vinculado and ja_autenticado:
-                return RedirectResponse(
-                    url=url_retorno_onboarding(onboarding_ctx, ml="ok", ja="1")
-                )
+                params_sucesso["ja"] = "1"
             return RedirectResponse(
-                url=url_retorno_onboarding(onboarding_ctx, ml="ok" if vinculado else "erro")
+                url=url_sucesso_onboarding(onboarding_ctx, success_page, **params_sucesso)
             )
         except ValueError:
             return RedirectResponse(url=url_retorno_invalido(db, state))

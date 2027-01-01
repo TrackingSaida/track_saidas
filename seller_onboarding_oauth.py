@@ -119,6 +119,24 @@ def url_retorno_onboarding(ctx: OnboardingOAuth, **params: str) -> str:
     return url_onboarding(ctx.token, uso_token=uso_token_do_ctx(ctx), origem=origem, **params)
 
 
+def url_sucesso_onboarding(ctx: OnboardingOAuth, success_page: str, **params: str) -> str:
+    origem = origem_retorno_segura(getattr(ctx.uso, "retorno_origem", None))
+    pagina = (success_page or "").strip().split("?")[0]
+    parsed = urlparse(pagina)
+    if not origem or not ctx.token or parsed.scheme not in ("https", "http") or not parsed.netloc:
+        raise ValueError("retorno")
+    q = [
+        "continuar=1",
+        "retorno=" + quote(origem, safe=""),
+        "c=" + quote(ctx.token, safe=""),
+        "u=" + quote(uso_token_do_ctx(ctx), safe=""),
+    ]
+    for k, v in params.items():
+        if v:
+            q.append(f"{k}=" + quote(str(v), safe=""))
+    return pagina + "?" + "&".join(q)
+
+
 def url_onboarding_invalido() -> str:
     base = origem_retorno_segura(frontend_base())
     if not base:
