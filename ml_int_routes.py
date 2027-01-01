@@ -129,6 +129,7 @@ def ml_int_callback(
         resolver_state_onboarding,
         url_retorno_invalido,
         url_retorno_onboarding,
+        url_sucesso_onboarding,
     )
 
     onboarding_ctx = None
@@ -263,10 +264,15 @@ def ml_int_callback(
                 db.rollback()
         try:
             gravar_uso_retorno(db, onboarding_ctx)
+            params_sucesso = {
+                "ml": "ok" if vinculado else "erro",
+                "nome_fantasia": nome_fantasia or "",
+                "seller_name": nickname or "",
+            }
             if vinculado and conexao_ja_existia:
-                return RedirectResponse(url=url_retorno_onboarding(onboarding_ctx, ml="ok", ja="1"))
+                params_sucesso["ja"] = "1"
             return RedirectResponse(
-                url=url_retorno_onboarding(onboarding_ctx, ml="ok" if vinculado else "erro")
+                url=url_sucesso_onboarding(onboarding_ctx, success_page, **params_sucesso)
             )
         except ValueError:
             return RedirectResponse(url=url_retorno_invalido(db, state))

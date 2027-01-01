@@ -13,6 +13,7 @@ from seller_onboarding_oauth import (
     origem_retorno_segura,
     url_retorno_invalido,
     url_retorno_onboarding,
+    url_sucesso_onboarding,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,13 +70,15 @@ def test_callback_onboarding_vincula_e_volta_ao_wizard():
     assert "resolver_state_onboarding" in callback_ml
     assert callback_ml.find("resolver_state_onboarding") < callback_ml.find("exchange_code_for_token(code")
     assert "vincular_ml_onboarding" in callback_ml
+    assert "url_sucesso_onboarding" in callback_ml
     assert "url_retorno_onboarding" in callback_ml
-    assert "ja=\"1\"" in callback_ml
+    assert 'params_sucesso["ja"] = "1"' in callback_ml
     assert "resolver_state_onboarding" in callback_shopee
     assert callback_shopee.find("resolver_state_onboarding") < callback_shopee.find(
         'path = "/api/v2/auth/token/get"'
     )
     assert "vincular_shopee_onboarding" in callback_shopee
+    assert "url_sucesso_onboarding" in callback_shopee
     assert "url_retorno_onboarding" in callback_shopee
     sucesso_comum = callback_ml[callback_ml.find("def success_url") :]
     assert "autenticacao-sucesso.html" in ml
@@ -98,6 +101,44 @@ def test_retorno_invalido_nao_usa_origem_fora_da_lista(monkeypatch):
     url = url_retorno_invalido(SimpleNamespace(scalar=lambda _stmt: None, get=lambda *_a: None), "sc1.sem-origem")
     assert url.startswith("https://rotevo-app.com.br/autenticacao-sucesso.html?")
     assert "evil.example" not in url
+
+
+def test_sucesso_onboarding_leva_continuar_e_recusa_origem_ausente():
+    ctx = OnboardingOAuth(
+        convite=SimpleNamespace(token="convite"),
+        uso=SimpleNamespace(
+            uso_token="uso-fluxo",
+            retorno_origem="https://rotevo-web-homol.onrender.com",
+        ),
+        sub_base="RUB_TEST1",
+        id_base=0,
+        token="convite",
+    )
+    url = url_sucesso_onboarding(
+        ctx,
+        "https://rotevo-app.com.br/autenticacao-sucesso.html",
+        ml="ok",
+        ja="1",
+    )
+    assert url.startswith("https://rotevo-app.com.br/autenticacao-sucesso.html?")
+    assert "continuar=1" in url
+    assert "retorno=https%3A%2F%2Frotevo-web-homol.onrender.com" in url
+    assert "c=convite" in url
+    assert "u=uso-fluxo" in url
+    assert "ml=ok" in url
+    assert "ja=1" in url
+    ctx_sem_origem = OnboardingOAuth(
+        convite=SimpleNamespace(token="convite"),
+        uso=SimpleNamespace(uso_token="uso-fluxo", retorno_origem="https://evil.example"),
+        sub_base="RUB_TEST1",
+        id_base=0,
+        token="convite",
+    )
+    try:
+        url_sucesso_onboarding(ctx_sem_origem, "https://rotevo-app.com.br/autenticacao-sucesso.html", ml="ok")
+    except ValueError:
+        return
+    raise AssertionError("origem externa deveria ser recusada")
 
 
 def test_conflito_informa_loja_e_areas():
