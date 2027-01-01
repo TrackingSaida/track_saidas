@@ -327,7 +327,10 @@ def test_clientes_separa_convite_portal_e_mostra_preco_pendente():
     assert "criar a senha do portal" not in html
     assert "Gerar link de autocadastro" in html
     assert "Liberar acesso ao portal" in html
-    assert "tracking-base.init.js?v=15" in html
+    assert "tracking-base.init.js?v=16" in html
+    assert 'id="cardSubBasesRotevo"' not in html
+    assert "Sub-bases ROTEVO" not in html
+    assert "listarSubBases" not in js
     assert "Preço pendente" in js
     assert "isOwnerTipoBase()" in js
     assert "ownerEhTipoBase" not in js
