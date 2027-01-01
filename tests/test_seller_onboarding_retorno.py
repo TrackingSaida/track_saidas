@@ -315,3 +315,26 @@ def test_pagina_cobertura_e_resumo_em_politicas():
     assert "tracking-politicas-gerais.init.v2.js?v=3.6" in politicas
     ajuda = (WEB / "assets" / "js" / "pages" / "page-help.js").read_text(encoding="utf-8")
     assert '"tracking-cobertura.html"' in ajuda
+
+
+def test_clientes_separa_convite_portal_e_mostra_preco_pendente():
+    html = (WEB / "tracking-base.html").read_text(encoding="utf-8")
+    js = (WEB / "assets" / "js" / "pages" / "tracking-base.init.js").read_text(encoding="utf-8")
+    assert 'id="grupoConviteSeller"' in html
+    assert 'id="grupoPortalSeller"' in html
+    assert 'id="cardConviteSellerAuto"' not in html
+    assert 'id="portal-seller-block"' not in html
+    assert "criar a senha do portal" not in html
+    assert "Gerar link de autocadastro" in html
+    assert "Liberar acesso ao portal" in html
+    assert "tracking-base.init.js?v=15" in html
+    assert "Preço pendente" in js
+    assert "isOwnerTipoBase()" in js
+    assert "ownerEhTipoBase" not in js
+    assert "function limparSelecaoCliente()" in js
+    listar = js.split("async function listarBases()", 1)[1].split("function openForm", 1)[0]
+    assert "limparSelecaoCliente()" in listar
+    render = js.split("function renderPage()", 1)[1].split("async function listarBases()", 1)[0]
+    assert "limparSelecaoCliente()" in render
+    assert 'if (!SELECTED_ID || !id || !isOwnerTipoBase()) return;' in js
+    assert 'id="stPortal"' in (WEB / "onboarding-seller.html").read_text(encoding="utf-8")

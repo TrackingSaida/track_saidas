@@ -160,7 +160,9 @@ def portal_me(
     seller: SellerContext = Depends(get_current_seller),
 ):
     base = db.get(BasePreco, seller.id_base)
-    seller_nome = (base.base or "").strip() if base else ""
+    if not base or (base.sub_base or "").strip() != seller.sub_base:
+        raise HTTPException(404, "Seller não encontrado.")
+    seller_nome = (base.base or "").strip()
     owner = getattr(seller, "owner", None)
     if owner is None:
         owner = db.scalar(select(Owner).where(Owner.sub_base == seller.sub_base).limit(1))
@@ -526,9 +528,9 @@ def staff_get_acesso(
     current_user: User = Depends(get_current_user),
 ):
     _assert_admin(current_user)
-    from envio_proprio_service import require_owner_tipo_base
+    from clientes_modo import require_owner_trabalha_sellers
 
-    require_owner_tipo_base(db, current_user)
+    require_owner_trabalha_sellers(db, current_user)
     from base import _resolve_user_sub_base
 
     sub_base = _resolve_user_sub_base(db, current_user)
@@ -564,9 +566,9 @@ def staff_liberar(
     current_user: User = Depends(get_current_user),
 ):
     _assert_admin(current_user)
-    from envio_proprio_service import require_owner_tipo_base
+    from clientes_modo import require_owner_trabalha_sellers
 
-    require_owner_tipo_base(db, current_user)
+    require_owner_trabalha_sellers(db, current_user)
     from base import _resolve_user_sub_base
 
     sub_base = _resolve_user_sub_base(db, current_user)
@@ -617,9 +619,9 @@ def staff_reset_senha(
     current_user: User = Depends(get_current_user),
 ):
     _assert_admin(current_user)
-    from envio_proprio_service import require_owner_tipo_base
+    from clientes_modo import require_owner_trabalha_sellers
 
-    require_owner_tipo_base(db, current_user)
+    require_owner_trabalha_sellers(db, current_user)
     from base import _resolve_user_sub_base
 
     sub_base = _resolve_user_sub_base(db, current_user)
@@ -644,9 +646,9 @@ def staff_patch_acesso(
     current_user: User = Depends(get_current_user),
 ):
     _assert_admin(current_user)
-    from envio_proprio_service import require_owner_tipo_base
+    from clientes_modo import require_owner_trabalha_sellers
 
-    require_owner_tipo_base(db, current_user)
+    require_owner_trabalha_sellers(db, current_user)
     from base import _resolve_user_sub_base
 
     sub_base = _resolve_user_sub_base(db, current_user)
@@ -657,8 +659,9 @@ def staff_patch_acesso(
         access.ativo = bool(body.ativo)
     if body.etiqueta_limite_diario is not None:
         base = db.get(BasePreco, int(access.id_base))
-        if base:
-            base.etiqueta_limite_diario = int(body.etiqueta_limite_diario)
+        if not base or (base.sub_base or "").strip() != sub_base:
+            raise HTTPException(404, "Seller não encontrado.")
+        base.etiqueta_limite_diario = int(body.etiqueta_limite_diario)
     db.commit()
     db.refresh(access)
     return _acesso_out(access)

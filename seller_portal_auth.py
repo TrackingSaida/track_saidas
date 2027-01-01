@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from auth import ALGORITHM, SECRET_KEY, create_access_token, verify_password
+from clientes_modo import exigir_owner_trabalha_sellers
 from db import get_db
 from models import Owner, SellerPortalAccess
 
@@ -71,8 +72,7 @@ def get_current_seller(
     owner = db.scalar(select(Owner).where(Owner.sub_base == (access.sub_base or "").strip()))
     if not owner or not owner.ativo:
         raise HTTPException(status_code=403, detail="Operação bloqueada")
-    if (getattr(owner, "tipo_owner", None) or "").strip().lower() != "base":
-        raise HTTPException(status_code=403, detail="Portal de etiquetas disponível apenas para operação do tipo Base.")
+    exigir_owner_trabalha_sellers(owner)
     return SellerContext(access, owner)
 
 
@@ -88,8 +88,7 @@ def authenticate_seller(db: Session, login: str, password: str) -> SellerPortalA
     owner = db.scalar(select(Owner).where(Owner.sub_base == (access.sub_base or "").strip()))
     if not owner or not owner.ativo:
         raise HTTPException(status_code=403, detail="Operação bloqueada")
-    if (getattr(owner, "tipo_owner", None) or "").strip().lower() != "base":
-        raise HTTPException(status_code=403, detail="Portal de etiquetas disponível apenas para operação do tipo Base.")
+    exigir_owner_trabalha_sellers(owner)
     access.last_login_at = datetime.utcnow()
     db.commit()
     db.refresh(access)

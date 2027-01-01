@@ -47,6 +47,13 @@ def require_owner_tipo_base(db: Session, current_user: User) -> Owner:
     return owner
 
 
+def exigir_owner_pode_emitir_portal(owner: Optional[Owner]) -> None:
+    """Emissão no portal do seller segue o modo de clientes, inclusive subbase sellers/ambos."""
+    from clientes_modo import exigir_owner_trabalha_sellers
+
+    exigir_owner_trabalha_sellers(owner)
+
+
 def _hoje_operacional() -> datetime:
     return datetime.now(OPERACAO_TZ)
 
@@ -139,9 +146,7 @@ def criar_envio_proprio(
         owner = db.scalar(select(Owner).where(Owner.sub_base == sub_base))
         if not owner:
             raise HTTPException(404, "Owner não encontrado para esta sub_base.")
-        tipo = (getattr(owner, "tipo_owner", None) or "").strip().lower()
-        if tipo != "base":
-            raise HTTPException(403, MSG_SOMENTE_OWNER_BASE)
+        exigir_owner_pode_emitir_portal(owner)
         username = None
         user_id = criado_por_user_id
 

@@ -41,6 +41,11 @@ def owner_trabalha_com_sellers(owner: Optional[Owner]) -> bool:
     return clientes_modo_do_owner(owner) in ("sellers", "ambos")
 
 
+def exigir_owner_trabalha_sellers(owner: Optional[Owner]) -> None:
+    if not owner_trabalha_com_sellers(owner):
+        raise HTTPException(403, MSG_SOMENTE_SELLERS)
+
+
 def owner_trabalha_com_bases(owner: Optional[Owner]) -> bool:
     return clientes_modo_do_owner(owner) in ("bases", "ambos")
 

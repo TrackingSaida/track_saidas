@@ -11,9 +11,11 @@ os.environ.setdefault("SECRET_KEY", "test-secret")
 from clientes_modo import (
     MSG_SOMENTE_SELLERS,
     clientes_modo_do_owner,
+    exigir_owner_trabalha_sellers,
     exigir_staff_trabalha_sellers,
     normalizar_clientes_modo,
     owner_trabalha_com_sellers,
+    require_owner_trabalha_sellers,
 )
 from fastapi import HTTPException
 import pytest
@@ -31,6 +33,40 @@ def test_subbase_escolhe_modo_sem_mudar_tipo():
     owner = SimpleNamespace(tipo_owner="subbase", clientes_modo="ambos")
     assert clientes_modo_do_owner(owner) == "ambos"
     assert owner_trabalha_com_sellers(owner)
+
+
+def test_portal_segue_modo_clientes_e_nao_tipo_base():
+    owner_ambos = SimpleNamespace(tipo_owner="subbase", clientes_modo="ambos", sub_base="SB1")
+    owner_bases = SimpleNamespace(tipo_owner="subbase", clientes_modo="bases", sub_base="SB1")
+    exigir_owner_trabalha_sellers(owner_ambos)
+    with pytest.raises(HTTPException) as exc:
+        exigir_owner_trabalha_sellers(owner_bases)
+    assert exc.value.status_code == 403
+    assert exc.value.detail == MSG_SOMENTE_SELLERS
+
+    user = SimpleNamespace(role=1, sub_base="SB1")
+
+    class _Db:
+        def __init__(self, owner):
+            self.owner = owner
+
+        def scalar(self, _stmt):
+            return self.owner
+
+    assert require_owner_trabalha_sellers(_Db(owner_ambos), user) is owner_ambos
+    with pytest.raises(HTTPException) as staff_exc:
+        require_owner_trabalha_sellers(_Db(owner_bases), user)
+    assert staff_exc.value.status_code == 403
+
+    from pathlib import Path
+
+    envio = (Path(__file__).resolve().parents[1] / "envio_proprio_service.py").read_text(encoding="utf-8")
+    criar = envio.split("def criar_envio_proprio", 1)[1].split("def pdf_from_envio", 1)[0]
+    depois_staff = criar.split('if origem_emissao == "staff":', 1)[1]
+    bloco_staff, bloco_portal = depois_staff.split("else:", 1)
+    assert "require_owner_tipo_base" in bloco_staff
+    assert "exigir_owner_pode_emitir_portal(owner)" in bloco_portal
+    assert 'tipo != "base"' not in bloco_portal
 
 
 def test_staff_modo_bases_nao_usa_autenticacao():
@@ -144,14 +180,16 @@ def test_bloqueadores_convite_mapa_portal_e_tokens():
     convite = (raiz / "seller_convite_routes.py").read_text(encoding="utf-8")
     assert '"loja_ja_autenticada": bool(sessao and (locais["ml"] or locais["shopee"]))' in convite
     assert "Autentique a loja antes de completar o cadastro." in convite
-    assert 'tipo_owner", None) or "").strip().lower() != "base"' in convite
+    assert "owner_trabalha_com_sellers(owner)" in convite
+    assert "exigir_owner_trabalha_sellers(owner)" in convite
     mapa = (raiz / "cobertura_mapa_routes.py").read_text(encoding="utf-8")
     assert mapa.count("cobertura_atual_conflita_com_outras") >= 2
     owner = (raiz / "owner_routes.py").read_text(encoding="utf-8")
     assert "Seller não encontrado nesta operação." in owner
     assert "BasePreco.sub_base == (owner.sub_base or \"\").strip()" in owner
     portal = (raiz / "seller_portal_routes.py").read_text(encoding="utf-8")
-    assert portal.count("require_owner_tipo_base") >= 4
+    assert portal.count("require_owner_trabalha_sellers") >= 4
+    assert "require_owner_tipo_base" not in portal
     ml = (raiz / "ml_int_routes.py").read_text(encoding="utf-8")
     shopee = (raiz / "shopee_routes.py").read_text(encoding="utf-8")
     oauth = (raiz / "seller_onboarding_oauth.py").read_text(encoding="utf-8")
@@ -167,7 +205,8 @@ def test_bloqueadores_convite_mapa_portal_e_tokens():
     assert "uq_shopee_tokens_shop_sub_base" in sql
     assert "DROP INDEX IF EXISTS" in sql
     portal_auth = (raiz / "seller_portal_auth.py").read_text(encoding="utf-8")
-    assert "tipo_owner" in portal_auth
+    assert "exigir_owner_trabalha_sellers" in portal_auth
+    assert "tipo_owner" not in portal_auth
 
 
 def test_nome_canonico_coleta_resolve_id():

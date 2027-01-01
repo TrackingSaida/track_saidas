@@ -654,6 +654,8 @@ def consultar_convite(
         db.commit()
     elif cobertura.get("mapa"):
         db.commit()
+    from clientes_modo import owner_trabalha_com_sellers
+
     sessao = uso is not None
     locais = {"ml": False, "shopee": False}
     if sessao:
@@ -700,7 +702,7 @@ def consultar_convite(
         "cobertura": cobertura,
         "loja_ja_autenticada": bool(sessao and (locais["ml"] or locais["shopee"])),
         "canais_autenticados": {"ml": bool(sessao and locais["ml"]), "shopee": bool(sessao and locais["shopee"])},
-        "portal_disponivel": (getattr(owner, "tipo_owner", None) or "").strip().lower() == "base",
+        "portal_disponivel": owner_trabalha_com_sellers(owner),
     }
 
 
@@ -973,8 +975,9 @@ def criar_senha_portal(token: str, body: PortalSenhaIn, db: Session = Depends(ge
     dados = db.scalar(select(BaseSellerDados).where(BaseSellerDados.base_id == int(id_base)).limit(1))
     if not cadastro_progresso(uso, dados):
         raise HTTPException(422, "Complete ou pule os dados complementares antes do portal.")
-    if (getattr(owner, "tipo_owner", None) or "").strip().lower() != "base":
-        raise HTTPException(403, "Portal de etiquetas disponível apenas para operação do tipo Base.")
+    from clientes_modo import exigir_owner_trabalha_sellers
+
+    exigir_owner_trabalha_sellers(owner)
     if pular:
         uso.portal_pulado = True
         db.commit()
