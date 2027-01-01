@@ -76,10 +76,10 @@ def test_callback_resolve_sc1_antes_de_gravar():
     html = (WEB / "autenticacao-sucesso.html").read_text(encoding="utf-8")
     callback_ml = ml[ml.find("def ml_int_callback"):]
     callback_shopee = shopee[shopee.find("def shopee_callback"):]
-    assert "resolver_sub_base_do_state" in callback_ml
-    assert callback_ml.find("resolver_sub_base_do_state") < callback_ml.find("exchange_code_for_token(code")
-    assert callback_ml.find("resolver_sub_base_do_state") < callback_ml.find("_upsert_ml_conexao(")
-    assert "resolver_sub_base_do_state" in callback_shopee
-    assert callback_shopee.find("resolver_sub_base_do_state") < callback_shopee.find('path = "/api/v2/auth/token/get"')
+    assert "resolver_state_onboarding" in callback_ml
+    assert callback_ml.find("resolver_state_onboarding") < callback_ml.find("exchange_code_for_token(code")
+    assert callback_ml.find("resolver_state_onboarding") < callback_ml.find("_upsert_ml_conexao(")
+    assert "resolver_state_onboarding" in callback_shopee
+    assert callback_shopee.find("resolver_state_onboarding") < callback_shopee.find('path = "/api/v2/auth/token/get"')
     assert 'nome.indexOf("sc1.") === 0' in html
     assert "decodeURIComponent(subBase)" not in html

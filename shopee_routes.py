@@ -281,23 +281,27 @@ def shopee_callback(
 
     frontend_base = (os.getenv("ML_AFTER_CALLBACK", "https://tracking-saidas.com.br/") or "").rstrip("/")
     success_page = f"{frontend_base}/autenticacao-sucesso.html"
-    from oauth_state_owner import (
-        eh_state_onboarding,
-        nome_operacao_exibivel,
-        resolver_sub_base_do_state,
+    from oauth_state_owner import eh_state_onboarding, nome_operacao_exibivel
+    from seller_onboarding_oauth import (
+        gravar_uso_retorno,
+        resolver_state_onboarding,
+        url_retorno_invalido,
+        url_retorno_onboarding,
     )
 
+    onboarding_ctx = None
     if eh_state_onboarding(state):
         try:
-            sub_base_val = resolver_sub_base_do_state(db, state)
+            onboarding_ctx = resolver_state_onboarding(db, state)
         except ValueError:
-            return RedirectResponse(url=f"{success_page}?shopee=erro&erro=1", status_code=302)
-        if not sub_base_val or eh_state_onboarding(sub_base_val):
-            return RedirectResponse(url=f"{success_page}?shopee=erro&erro=1", status_code=302)
+            return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
+        if onboarding_ctx is None or not (onboarding_ctx.sub_base or "").strip():
+            return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
+        sub_base_val = onboarding_ctx.sub_base
     else:
         sub_base_val = (state or "").strip() or None
         if eh_state_onboarding(sub_base_val):
-            return RedirectResponse(url=f"{success_page}?shopee=erro&erro=1", status_code=302)
+            return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
 
     path = "/api/v2/auth/token/get"
     timestamp = int(time.time())
@@ -354,6 +358,28 @@ def shopee_callback(
     if eh_state_onboarding(sub_base_val):
         return RedirectResponse(url=f"{success_page}?shopee=erro&erro=1", status_code=302)
 
+    if onboarding_ctx is not None:
+        from seller_onboarding_bind import cobertura_conflita_shopee, detalhe_conflito_loja
+
+        if cobertura_conflita_shopee(db, int(shop_id), sub_base_val or ""):
+            detalhe = detalhe_conflito_loja(
+                db, sub_base_val or "", canal="shopee", canal_id=int(shop_id)
+            )
+            try:
+                gravar_uso_retorno(db, onboarding_ctx)
+                return RedirectResponse(
+                    url=url_retorno_onboarding(
+                        onboarding_ctx,
+                        shopee="erro",
+                        motivo="cobertura",
+                        loja=detalhe.get("loja") or f"Shopee {int(shop_id)}",
+                        areas=detalhe.get("areas") or "",
+                    ),
+                    status_code=302,
+                )
+            except ValueError:
+                return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
+
     # Uma conexão por (loja, sub_base): outra base autorizando a mesma loja não toma a conexão existente.
     existente = (
         db.query(ShopeeToken)
@@ -391,6 +417,50 @@ def shopee_callback(
     if shop_name:
         record.shop_name = shop_name
         db.commit()
+
+    if onboarding_ctx is not None:
+        from seller_onboarding_bind import vincular_shopee_onboarding
+
+        vinculado = False
+        try:
+            vinculado = bool(
+                vincular_shopee_onboarding(
+                    db,
+                    onboarding_ctx,
+                    int(shop_id),
+                    nickname=getattr(record, "shop_name", None),
+                )
+            )
+        except Exception:
+            db.rollback()
+        if not vinculado:
+            db.rollback()
+            if not existente:
+                orfas = (
+                    db.query(ShopeeToken)
+                    .filter(
+                        ShopeeToken.sub_base == sub_base_val,
+                        ShopeeToken.shop_id == int(shop_id),
+                        ShopeeToken.id_base.is_(None),
+                    )
+                    .all()
+                )
+                for orfa in orfas:
+                    db.delete(orfa)
+                db.commit()
+        try:
+            gravar_uso_retorno(db, onboarding_ctx)
+            if vinculado and existente:
+                return RedirectResponse(
+                    url=url_retorno_onboarding(onboarding_ctx, shopee="ok", ja="1"),
+                    status_code=302,
+                )
+            return RedirectResponse(
+                url=url_retorno_onboarding(onboarding_ctx, shopee="ok" if vinculado else "erro"),
+                status_code=302,
+            )
+        except ValueError:
+            return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
 
     params = ["shopee=ok"]
     sub_exibivel = nome_operacao_exibivel(sub_base_val)

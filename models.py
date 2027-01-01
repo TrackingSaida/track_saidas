@@ -283,7 +283,13 @@ class SellerConviteUso(Base):
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     convite_id = Column(BigInteger, ForeignKey("seller_convite.id", ondelete="CASCADE"), nullable=False)
     sub_base = Column(Text, nullable=False)
+    id_base = Column(BigInteger, nullable=True)
+    uso_token = Column(Text, nullable=True)
     oauth_state = Column(Text, nullable=True)
+    retorno_origem = Column(Text, nullable=True)
+    ml_autorizado = Column(Boolean, nullable=False, server_default=text("false"))
+    shopee_autorizado = Column(Boolean, nullable=False, server_default=text("false"))
+    cep_informado = Column(Text, nullable=True)
 
 
 # ==========================
@@ -467,6 +473,7 @@ class BasePreco(Base):
     # semanal | quinzenal | mensal. Nulo = Nenhum, sem validação de ciclo no fechamento.
     periodo_fechamento = Column(Text, nullable=True)
     etiqueta_limite_diario = Column(Integer, nullable=True)
+    entrega_pedidos = Column(Boolean, nullable=False, server_default=text("false"))
 
     def __repr__(self) -> str:
         return f"<BasePreco id_base={self.id_base} sub_base={self.sub_base!r} username={self.username!r}>"
