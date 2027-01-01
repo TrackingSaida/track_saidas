@@ -6,7 +6,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -40,8 +40,50 @@ def eh_state_onboarding(state: Optional[str]) -> bool:
     return (state or "").strip().startswith(OAUTH_STATE_PREFIX)
 
 
+ORIGENS_RETORNO = {
+    "https://rotevo-web-homol.onrender.com",
+    "https://rotevo-app.com.br",
+    "https://www.rotevo-app.com.br",
+    "https://tracking-saidas.com.br",
+    "https://www.tracking-saidas.com.br",
+}
+
+
 def frontend_base() -> str:
     return (os.getenv("ML_AFTER_CALLBACK", "https://tracking-saidas.com.br/") or "").rstrip("/")
+
+
+def origem_retorno_segura(valor: Optional[str]) -> Optional[str]:
+    bruto = (valor or "").strip().rstrip("/")
+    if not bruto:
+        return None
+    parsed = urlparse(bruto)
+    if parsed.scheme not in ("https", "http") or not parsed.netloc or parsed.path not in ("", "/"):
+        return None
+    origem = f"{parsed.scheme}://{parsed.netloc}"
+    if origem in ORIGENS_RETORNO:
+        return origem
+    if parsed.hostname in ("127.0.0.1", "localhost") and parsed.scheme == "http":
+        return origem
+    return None
+
+
+def origem_do_pedido(valor: Optional[str]) -> Optional[str]:
+    bruto = (valor or "").strip()
+    if not bruto:
+        return None
+    parsed = urlparse(bruto)
+    if parsed.scheme and parsed.netloc:
+        return origem_retorno_segura(f"{parsed.scheme}://{parsed.netloc}")
+    return origem_retorno_segura(bruto)
+
+
+def frontend_inicio_oauth() -> Optional[str]:
+    return origem_retorno_segura(frontend_base())
+
+
+def origem_inicio_oauth(origem_pedido: Optional[str] = None, referer: Optional[str] = None) -> Optional[str]:
+    return origem_do_pedido(origem_pedido) or origem_do_pedido(referer) or frontend_inicio_oauth()
 
 
 def uso_token_do_ctx(ctx: OnboardingOAuth) -> str:
@@ -53,7 +95,12 @@ def uso_token_do_ctx(ctx: OnboardingOAuth) -> str:
     return tk
 
 
-def url_onboarding(token: str, uso_token: Optional[str] = None, **params: str) -> str:
+def url_onboarding(
+    token: str,
+    uso_token: Optional[str] = None,
+    origem: Optional[str] = None,
+    **params: str,
+) -> str:
     q = ["c=" + quote(token, safe="")]
     uso = (uso_token or "").strip()
     if uso:
@@ -61,15 +108,22 @@ def url_onboarding(token: str, uso_token: Optional[str] = None, **params: str) -
     for k, v in params.items():
         if v:
             q.append(f"{k}=" + quote(str(v), safe=""))
-    return frontend_base() + "/onboarding-seller.html?" + "&".join(q)
+    base = origem_retorno_segura(origem) or origem_retorno_segura(frontend_base())
+    if not base:
+        raise ValueError("retorno")
+    return base + "/onboarding-seller.html?" + "&".join(q)
 
 
 def url_retorno_onboarding(ctx: OnboardingOAuth, **params: str) -> str:
-    return url_onboarding(ctx.token, uso_token=uso_token_do_ctx(ctx), **params)
+    origem = origem_retorno_segura(getattr(ctx.uso, "retorno_origem", None))
+    return url_onboarding(ctx.token, uso_token=uso_token_do_ctx(ctx), origem=origem, **params)
 
 
 def url_onboarding_invalido() -> str:
-    return frontend_base() + "/onboarding-seller.html?erro=link"
+    base = origem_retorno_segura(frontend_base())
+    if not base:
+        base = "https://rotevo-web-homol.onrender.com"
+    return base + "/onboarding-seller.html?erro=link"
 
 
 def url_retorno_invalido(db: Session, state: Optional[str]) -> str:
@@ -77,18 +131,23 @@ def url_retorno_invalido(db: Session, state: Optional[str]) -> str:
     st = (state or "").strip()
     token = None
     uso_token = None
+    origem = None
     if eh_state_onboarding(st):
         uso = db.scalar(select(SellerConviteUso).where(SellerConviteUso.oauth_state == st))
         convite = None
         if uso is not None:
             convite = db.get(SellerConvite, int(uso.convite_id))
             uso_token = (uso.uso_token or "").strip() or None
+            origem = origem_retorno_segura(getattr(uso, "retorno_origem", None))
         if convite is None:
             convite = db.scalar(select(SellerConvite).where(SellerConvite.oauth_state == st))
         if convite is not None:
             token = (convite.token or "").strip() or None
     if token:
-        return url_onboarding(token, uso_token=uso_token, erro="link")
+        try:
+            return url_onboarding(token, uso_token=uso_token, origem=origem, erro="link")
+        except ValueError:
+            return url_onboarding_invalido()
     return url_onboarding_invalido()
 
 

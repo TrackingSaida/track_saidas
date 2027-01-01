@@ -293,6 +293,7 @@ class SellerConviteUso(Base):
     id_base = Column(BigInteger, ForeignKey("base.id_base", ondelete="SET NULL"), nullable=True)
     uso_token = Column(Text, nullable=True)
     oauth_state = Column(Text, nullable=True)
+    retorno_origem = Column(Text, nullable=True)
     ip_origem = Column(Text, nullable=True)
     aceite_privacidade_em = Column(DateTime(timezone=False), nullable=False)
     cobertura_confirmada_em = Column(DateTime(timezone=False), nullable=True)

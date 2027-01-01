@@ -429,14 +429,21 @@ def coberturas_sobrepoem(db: Session, sub_a: str, sub_b: str) -> bool:
     return False
 
 
+def _sub_operacao(valor: Optional[str]) -> Optional[str]:
+    sub = (valor or "").strip()
+    if not sub or sub.startswith("sc1."):
+        return None
+    return sub
+
+
 def _subs_ml(db: Session, user_id_ml: int) -> list[str]:
     rows = db.scalars(select(MLConexao.sub_base).where(MLConexao.user_id_ml == int(user_id_ml))).all()
-    return sorted({(s or "").strip() for s in rows if (s or "").strip()})
+    return sorted({sub for sub in (_sub_operacao(s) for s in rows) if sub})
 
 
 def _subs_shopee(db: Session, shop_id: int) -> list[str]:
     rows = db.scalars(select(ShopeeToken.sub_base).where(ShopeeToken.shop_id == int(shop_id))).all()
-    return sorted({(s or "").strip() for s in rows if (s or "").strip()})
+    return sorted({sub for sub in (_sub_operacao(s) for s in rows) if sub})
 
 
 def _outras_subs_em_conflito(db: Session, sub_base: str, outras: list[str]) -> list[str]:

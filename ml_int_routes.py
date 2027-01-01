@@ -169,11 +169,14 @@ def ml_int_callback(
         loja = detalhe.get("loja") or nickname or f"Mercado Livre {int(user_id_ml)}"
         areas = detalhe.get("areas") or ""
         if onboarding_ctx is not None:
-            return RedirectResponse(
-                url=url_retorno_onboarding(
-                    onboarding_ctx, ml="erro", motivo="cobertura", loja=loja, areas=areas
+            try:
+                return RedirectResponse(
+                    url=url_retorno_onboarding(
+                        onboarding_ctx, ml="erro", motivo="cobertura", loja=loja, areas=areas
+                    )
                 )
-            )
+            except ValueError:
+                return RedirectResponse(url=url_retorno_invalido(db, state))
         return RedirectResponse(
             url=(
                 f"{base_url}/tracking-autenticacao.html?ml=erro&motivo=cobertura"
@@ -308,13 +311,16 @@ def ml_int_callback(
         uso_token_do_ctx(onboarding_ctx)
         db.add(onboarding_ctx.uso)
         db.commit()
-        if vinculado and ja_autenticado:
+        try:
+            if vinculado and ja_autenticado:
+                return RedirectResponse(
+                    url=url_retorno_onboarding(onboarding_ctx, ml="ok", ja="1")
+                )
             return RedirectResponse(
-                url=url_retorno_onboarding(onboarding_ctx, ml="ok", ja="1")
+                url=url_retorno_onboarding(onboarding_ctx, ml="ok" if vinculado else "erro")
             )
-        return RedirectResponse(
-            url=url_retorno_onboarding(onboarding_ctx, ml="ok" if vinculado else "erro")
-        )
+        except ValueError:
+            return RedirectResponse(url=url_retorno_invalido(db, state))
     if eh_state_onboarding(state) or eh_state_onboarding(sub_base_value):
         return RedirectResponse(url=url_retorno_invalido(db, state))
     return RedirectResponse(url=success_url())

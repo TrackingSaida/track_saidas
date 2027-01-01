@@ -12,7 +12,10 @@ from seller_minimo_service import nome_exibicao_seller, nome_placeholder_seller
 from seller_onboarding_oauth import (
     OAUTH_STATE_PREFIX,
     eh_state_onboarding,
+    frontend_inicio_oauth,
     nome_operacao_exibivel,
+    origem_inicio_oauth,
+    origem_retorno_segura,
     url_onboarding,
     url_retorno_invalido,
     url_retorno_onboarding,
@@ -21,7 +24,17 @@ from seller_onboarding_oauth import OnboardingOAuth
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
-WEB = Path(__file__).resolve().parents[2] / "track_saidas_html" / "Master" / "src"
+
+
+def _web_src() -> Path:
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "track_saidas_html" / "Master" / "src"
+        if candidate.is_dir():
+            return candidate
+    raise FileNotFoundError("track_saidas_html/Master/src")
+
+
+WEB = _web_src()
 
 
 def test_url_onboarding_inclui_uso_token():
@@ -35,12 +48,16 @@ def test_url_onboarding_inclui_uso_token():
 def test_url_retorno_usa_uso_token_do_contexto():
     ctx = OnboardingOAuth(
         convite=SimpleNamespace(token="convite"),
-        uso=SimpleNamespace(uso_token="uso-do-fluxo"),
+        uso=SimpleNamespace(
+            uso_token="uso-do-fluxo",
+            retorno_origem="https://rotevo-web-homol.onrender.com",
+        ),
         sub_base="MinhaBase",
         id_base=10,
         token="convite",
     )
     url = url_retorno_onboarding(ctx, ml="ok")
+    assert url.startswith("https://rotevo-web-homol.onrender.com/onboarding-seller.html?")
     assert "c=convite" in url
     assert "u=uso-do-fluxo" in url
     assert "ml=ok" in url
@@ -92,6 +109,48 @@ def test_retorno_invalido_preserva_convite_e_uso():
     assert "u=uso-fluxo" in url
     assert "erro=link" in url
     assert "sc1." not in url
+
+
+def test_origem_de_inicio_recusa_host_fora_da_lista(monkeypatch):
+    monkeypatch.setenv("ML_AFTER_CALLBACK", "https://rotevo-web-homol.onrender.com/")
+    assert frontend_inicio_oauth() == "https://rotevo-web-homol.onrender.com"
+    monkeypatch.setenv("ML_AFTER_CALLBACK", "https://evil.example")
+    assert frontend_inicio_oauth() is None
+    assert origem_retorno_segura("https://rotevo-web-homol.onrender.com/onboarding-seller.html") is None
+
+
+def test_url_onboarding_recusa_origem_fora_da_lista(monkeypatch):
+    monkeypatch.setenv("ML_AFTER_CALLBACK", "https://evil.example")
+    try:
+        url_onboarding("tok123", origem="https://evil.example")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("origem fora da lista deveria ser recusada")
+    monkeypatch.setenv("ML_AFTER_CALLBACK", "https://rotevo-web-homol.onrender.com")
+    url = url_onboarding("tok123", origem="https://evil.example")
+    assert url.startswith("https://rotevo-web-homol.onrender.com/onboarding-seller.html?")
+    assert "evil.example" not in url
+
+
+def test_inicio_oauth_grava_so_origem_segura():
+    texto = (ROOT / "seller_convite_routes.py").read_text(encoding="utf-8")
+    inicio = texto[texto.find("def iniciar_oauth") :]
+    assert "origem_inicio_oauth(" in inicio
+    assert "if not origem:" in inicio
+    assert "uso.retorno_origem = origem" in inicio
+
+
+def test_origem_do_pedido_prevalece_sobre_env_de_producao(monkeypatch):
+    monkeypatch.setenv("ML_AFTER_CALLBACK", "https://tracking-saidas.com.br")
+    assert (
+        origem_inicio_oauth("https://rotevo-web-homol.onrender.com", None)
+        == "https://rotevo-web-homol.onrender.com"
+    )
+    assert origem_inicio_oauth("https://evil.example", None) == "https://tracking-saidas.com.br"
+    assert origem_inicio_oauth(None, "https://rotevo-web-homol.onrender.com/onboarding-seller.html?c=1") == (
+        "https://rotevo-web-homol.onrender.com"
+    )
 
 
 def test_cep_sozinho_nao_conclui_cadastro():
@@ -171,7 +230,10 @@ def test_wizard_tem_voltar_avancar_e_pular_cobertura():
     assert "Autentique pelo menos uma loja para continuar." in js
     assert "if (!token)" in js
     assert "Não foi possível concluir a autenticação da loja." in js
-    assert 'onboarding-seller.js?v=12' in html
+    assert 'onboarding-seller.js?v=13' in html
+    assert "visibilitychange" in js
+    assert "if (lojaOk) return;" in js
+    assert "primeiraCarga" in js
     assert 'id="obCoberturaMapaWrap"' in html
     assert 'id="obMapaRegioesLista"' in html
     assert 'id="obCoberturaCep"' not in html

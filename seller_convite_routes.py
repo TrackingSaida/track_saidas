@@ -903,7 +903,7 @@ def concluir_cadastro(
 
 
 @public_router.post("/convite-seller/{token}/oauth")
-def iniciar_oauth(token: str, body: OauthIn, db: Session = Depends(get_db)):
+def iniciar_oauth(token: str, body: OauthIn, request: Request, db: Session = Depends(get_db)):
     canal = (body.canal or "").strip().lower()
     if canal not in ("ml", "shopee"):
         raise HTTPException(422, "Informe o canal: Mercado Livre ou Shopee.")
@@ -923,8 +923,17 @@ def iniciar_oauth(token: str, body: OauthIn, db: Session = Depends(get_db)):
         db.commit()
         return {"ja_autenticada": True, "canal": canal, "auth_url": None}
 
+    from seller_onboarding_oauth import origem_inicio_oauth
+
+    origem = origem_inicio_oauth(request.headers.get("origin"), request.headers.get("referer"))
+    if not origem:
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "Não foi possível iniciar a autenticação. Tente novamente.",
+        )
     state = novo_oauth_state()
     uso.oauth_state = state
+    uso.retorno_origem = origem
     db.commit()
     if canal == "ml":
         from ml_int_routes import ml_int_connect

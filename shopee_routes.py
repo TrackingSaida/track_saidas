@@ -370,16 +370,19 @@ def shopee_callback(
             loja = detalhe.get("loja") or shop_name or f"Shopee {int(shop_id)}"
             areas = detalhe.get("areas") or ""
             if onboarding_ctx is not None:
-                return RedirectResponse(
-                    url=url_retorno_onboarding(
-                        onboarding_ctx,
-                        shopee="erro",
-                        motivo="cobertura",
-                        loja=loja,
-                        areas=areas,
-                    ),
-                    status_code=302,
-                )
+                try:
+                    return RedirectResponse(
+                        url=url_retorno_onboarding(
+                            onboarding_ctx,
+                            shopee="erro",
+                            motivo="cobertura",
+                            loja=loja,
+                            areas=areas,
+                        ),
+                        status_code=302,
+                    )
+                except ValueError:
+                    return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
             frontend_base = (os.getenv("ML_AFTER_CALLBACK", "https://tracking-saidas.com.br/") or "").rstrip("/")
             return RedirectResponse(
                 url=(
@@ -506,15 +509,18 @@ def shopee_callback(
         uso_token_do_ctx(onboarding_ctx)
         db.add(onboarding_ctx.uso)
         db.commit()
-        if vinculado and ja_autenticado:
+        try:
+            if vinculado and ja_autenticado:
+                return RedirectResponse(
+                    url=url_retorno_onboarding(onboarding_ctx, shopee="ok", ja="1"),
+                    status_code=302,
+                )
             return RedirectResponse(
-                url=url_retorno_onboarding(onboarding_ctx, shopee="ok", ja="1"),
+                url=url_retorno_onboarding(onboarding_ctx, shopee="ok" if vinculado else "erro"),
                 status_code=302,
             )
-        return RedirectResponse(
-            url=url_retorno_onboarding(onboarding_ctx, shopee="ok" if vinculado else "erro"),
-            status_code=302,
-        )
+        except ValueError:
+            return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
     if eh_state_onboarding(state) or eh_state_onboarding(sub_base_val):
         return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
     return RedirectResponse(url=success_url, status_code=302)
