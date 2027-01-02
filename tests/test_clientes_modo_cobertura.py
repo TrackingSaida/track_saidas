@@ -110,8 +110,13 @@ def test_callback_e_portal_recusam_cobertura_e_exigem_loja():
     shopee = (raiz / "shopee_routes.py").read_text(encoding="utf-8")
     convite = (raiz / "seller_convite_routes.py").read_text(encoding="utf-8")
     assert "cobertura_conflita_ml" in ml
-    assert "tracking-autenticacao.html?ml=erro&motivo=cobertura" in ml
+    assert "onboarding_ctx is not None and sub_base_value and cobertura_conflita_ml" in ml
+    assert "tracking-autenticacao.html?ml=erro&motivo=cobertura" not in ml
     assert "cobertura_conflita_shopee" in shopee
+    assert "onboarding_ctx is not None and (sub_base_val or \"\") and cobertura_conflita_shopee" in shopee
+    assert "tracking-autenticacao.html?shopee=erro&motivo=cobertura" not in shopee
+    assert 'if not (sub_base_value or "").strip()' in ml
+    assert 'if not (sub_base_val or "").strip()' in shopee
     assert "Confirme a área de cobertura desta operação para continuar." in convite
     assert "Autentique a loja antes de criar a senha do portal." in convite
     assert "_propagar_nome_base" in convite

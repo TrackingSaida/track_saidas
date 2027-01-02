@@ -86,6 +86,10 @@ def test_callback_resolve_sc1_antes_de_gravar():
     assert "resolver_state_onboarding" in callback_ml
     assert callback_ml.find("resolver_state_onboarding") < callback_ml.find("exchange_code_for_token(code")
     assert callback_ml.find("resolver_state_onboarding") < callback_ml.find("_upsert_ml_conexao(")
+    assert 'if not (sub_base_value or "").strip()' in callback_ml
+    assert callback_ml.find('if not (sub_base_value or "").strip()') < callback_ml.find("exchange_code_for_token(code")
+    assert 'if not (sub_base_val or "").strip()' in callback_shopee
+    assert callback_shopee.find('if not (sub_base_val or "").strip()') < callback_shopee.find('path = "/api/v2/auth/token/get"')
     assert "resolver_state_onboarding" in callback_shopee
     assert callback_shopee.find("resolver_state_onboarding") < callback_shopee.find('path = "/api/v2/auth/token/get"')
     assert 'nome.indexOf("sc1.") === 0' in html

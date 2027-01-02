@@ -302,6 +302,13 @@ def shopee_callback(
         if eh_state_onboarding(sub_base_val):
             return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
 
+    frontend_base = (os.getenv("ML_AFTER_CALLBACK", "https://tracking-saidas.com.br/") or "").rstrip("/")
+    success_page = f"{frontend_base}/autenticacao-sucesso.html"
+    if not (sub_base_val or "").strip() or eh_state_onboarding(sub_base_val):
+        if onboarding_ctx is not None:
+            return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
+        return RedirectResponse(url=f"{success_page}?shopee=erro&erro=1", status_code=302)
+
     path = "/api/v2/auth/token/get"
     timestamp = int(time.time())
 
@@ -359,7 +366,7 @@ def shopee_callback(
         from seller_minimo_service import cobertura_conflita_shopee, detalhe_conflito_loja, shopee_ja_autenticado
 
         ja_autenticado = bool(shopee_ja_autenticado(db, int(shop_id)))
-        if (sub_base_val or "") and cobertura_conflita_shopee(db, int(shop_id), sub_base_val or ""):
+        if onboarding_ctx is not None and (sub_base_val or "") and cobertura_conflita_shopee(db, int(shop_id), sub_base_val or ""):
             shop_name = _fetch_shop_name(host, partner_id, partner_key, int(shop_id), access_token)
             detalhe = detalhe_conflito_loja(
                 db,
@@ -370,34 +377,24 @@ def shopee_callback(
             ) or {}
             loja = detalhe.get("loja") or shop_name or f"Shopee {int(shop_id)}"
             areas = detalhe.get("areas") or ""
-            if onboarding_ctx is not None:
-                try:
-                    return RedirectResponse(
-                        url=url_retorno_onboarding(
-                            onboarding_ctx,
-                            shopee="erro",
-                            motivo="cobertura",
-                            loja=loja,
-                            areas=areas,
-                        ),
-                        status_code=302,
-                    )
-                except ValueError:
-                    return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
-            frontend_base = (os.getenv("ML_AFTER_CALLBACK", "https://tracking-saidas.com.br/") or "").rstrip("/")
-            return RedirectResponse(
-                url=(
-                    f"{frontend_base}/tracking-autenticacao.html?shopee=erro&motivo=cobertura"
-                    f"&loja={quote(loja, safe='')}&areas={quote(areas, safe='')}"
-                ),
-                status_code=302,
-            )
+            try:
+                return RedirectResponse(
+                    url=url_retorno_onboarding(
+                        onboarding_ctx,
+                        shopee="erro",
+                        motivo="cobertura",
+                        loja=loja,
+                        areas=areas,
+                    ),
+                    status_code=302,
+                )
+            except ValueError:
+                return RedirectResponse(url=url_retorno_invalido(db, state), status_code=302)
         if onboarding_ctx is None and (sub_base_val or ""):
             owner = db.scalar(select(Owner).where(Owner.sub_base == sub_base_val))
             from clientes_modo import owner_trabalha_com_sellers
 
             if owner is not None and not owner_trabalha_com_sellers(owner):
-                frontend_base = (os.getenv("ML_AFTER_CALLBACK", "https://tracking-saidas.com.br/") or "").rstrip("/")
                 return RedirectResponse(
                     url=f"{frontend_base}/tracking-autenticacao.html?shopee=erro&motivo=modo",
                     status_code=302,
@@ -469,8 +466,6 @@ def shopee_callback(
             except Exception:
                 db.rollback()
 
-    frontend_base = (os.getenv("ML_AFTER_CALLBACK", "https://tracking-saidas.com.br/") or "").rstrip("/")
-    success_page = f"{frontend_base}/autenticacao-sucesso.html"
     params = ["shopee=ok"]
     from seller_onboarding_oauth import eh_state_onboarding as _eh_sc1
     from seller_onboarding_oauth import nome_operacao_exibivel

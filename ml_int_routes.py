@@ -144,6 +144,13 @@ def ml_int_callback(
         if eh_state_onboarding(sub_base_value):
             return RedirectResponse(url=url_retorno_invalido(db, state))
 
+    base_url = (FRONTEND_AFTER_CALLBACK or "").rstrip("/")
+    success_page = f"{base_url}/autenticacao-sucesso.html"
+    if not (sub_base_value or "").strip() or eh_state_onboarding(sub_base_value):
+        if onboarding_ctx is not None:
+            return RedirectResponse(url=url_retorno_invalido(db, state))
+        return RedirectResponse(url=f"{success_page}?ml=erro&erro=1")
+
     try:
         token_data = exchange_code_for_token(code, ML_REDIRECT_URI_INT)
     except requests.HTTPError as e:
@@ -154,36 +161,26 @@ def ml_int_callback(
     user_me = get_me(access_token)
     user_id_ml = user_me["id"]
 
-    base_url = (FRONTEND_AFTER_CALLBACK or "").rstrip("/")
-    success_page = f"{base_url}/autenticacao-sucesso.html"
-
     expires_at = datetime.utcnow() + timedelta(seconds=expires_in)
     nickname = (user_me.get("nickname") or "").strip()
     ja_autenticado = False
     from seller_minimo_service import cobertura_conflita_ml, detalhe_conflito_loja, ml_ja_autenticado
 
     ja_autenticado = bool(ml_ja_autenticado(db, int(user_id_ml)))
-    if sub_base_value and cobertura_conflita_ml(db, int(user_id_ml), sub_base_value):
+    if onboarding_ctx is not None and sub_base_value and cobertura_conflita_ml(db, int(user_id_ml), sub_base_value):
         detalhe = detalhe_conflito_loja(
             db, sub_base_value, canal="ml", canal_id=int(user_id_ml), nickname=nickname
         ) or {}
         loja = detalhe.get("loja") or nickname or f"Mercado Livre {int(user_id_ml)}"
         areas = detalhe.get("areas") or ""
-        if onboarding_ctx is not None:
-            try:
-                return RedirectResponse(
-                    url=url_retorno_onboarding(
-                        onboarding_ctx, ml="erro", motivo="cobertura", loja=loja, areas=areas
-                    )
+        try:
+            return RedirectResponse(
+                url=url_retorno_onboarding(
+                    onboarding_ctx, ml="erro", motivo="cobertura", loja=loja, areas=areas
                 )
-            except ValueError:
-                return RedirectResponse(url=url_retorno_invalido(db, state))
-        return RedirectResponse(
-            url=(
-                f"{base_url}/tracking-autenticacao.html?ml=erro&motivo=cobertura"
-                f"&loja={quote(loja, safe='')}&areas={quote(areas, safe='')}"
             )
-        )
+        except ValueError:
+            return RedirectResponse(url=url_retorno_invalido(db, state))
 
     # Nome fantasia do owner para exibir na página de sucesso (prioridade sobre sub_base)
     nome_fantasia = None
