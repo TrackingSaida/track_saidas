@@ -170,6 +170,7 @@ def _base(*, id_base, nome, sub_base="RUB_TEST1", entrega=False, ativo=True):
         sub_base=sub_base,
         ativo=ativo,
         entrega_pedidos=entrega,
+        cobranca_seller=False,
         shopee=0,
         ml=0,
         avulso=0,
@@ -186,6 +187,7 @@ def test_ml_sem_cadastro_cria_cliente_com_nickname():
     assert len(db.bases) == 1
     assert db.bases[0].base == "ANDREEYCESAR"
     assert db.bases[0].sub_base == "RUB_TEST1"
+    assert db.bases[0].cobranca_seller is True
 
 
 def test_ml_reautorizacao_preserva_vinculo():
@@ -199,6 +201,7 @@ def test_ml_reautorizacao_preserva_vinculo():
     assert id_base == 202
     assert conexao.id_base == 202
     assert base.base == "Seller antigo"
+    assert base.cobranca_seller is True
     assert len(db.bases) == 1
 
 
@@ -212,6 +215,7 @@ def test_ml_reusa_cliente_livre_com_mesmo_nickname():
     id_base = vincular_ml_apos_autenticacao(db, "RUB_TEST1", 193965131, nickname="ANDREEYCESAR")
     assert id_base == 40
     assert conexao.id_base == 40
+    assert base.cobranca_seller is True
     assert len(db.bases) == 1
 
 
@@ -241,6 +245,7 @@ def test_ml_nao_vincula_base_parceira():
     assert id_base is None
     assert conexao.id_base is None
     assert base.entrega_pedidos is True
+    assert base.cobranca_seller is False
     assert len(db.bases) == 1
 
 
@@ -266,6 +271,7 @@ def test_shopee_sem_cadastro_cria_cliente_com_nome_da_loja():
     assert id_base is not None
     assert token.id_base == id_base
     assert db.bases[0].base == "LOJASHOP"
+    assert db.bases[0].cobranca_seller is True
 
 
 def test_callback_autenticacao_chama_vinculo_minimo():

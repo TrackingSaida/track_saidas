@@ -382,6 +382,11 @@ def confirmar_importacao(
     erros = 0
 
     username = getattr(current_user, "username", None)
+    from cobranca_seller_service import padrao_cobranca_seller_ao_criar
+    from models import Owner
+
+    owner = db.scalar(select(Owner).where(Owner.sub_base == sub_base).limit(1))
+    seller_padrao = padrao_cobranca_seller_ao_criar(owner)
 
     for item in linhas_in:
         if not isinstance(item, dict):
@@ -449,6 +454,7 @@ def confirmar_importacao(
                     ativo=True,
                     dias_coleta=[1, 2, 3, 4, 5, 6],
                     agenda_coleta_confirmada=False,
+                    cobranca_seller=seller_padrao,
                 )
                 db.add(obj)
                 db.flush()

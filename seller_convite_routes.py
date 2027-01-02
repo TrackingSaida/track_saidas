@@ -858,6 +858,9 @@ def concluir_cadastro(
         base = _seller_da_sub(db, convite.sub_base, int(id_base))
         if base is None:
             raise field_error(status.HTTP_410_GONE, None, MENSAGEM_CONVITE_INVALIDO["invalido"])
+        from cobranca_seller_service import marcar_cobranca_seller
+
+        marcar_cobranca_seller(base)
         if pular:
             uso.dados_pulado = True
             uso.id_base = int(base.id_base)

@@ -139,6 +139,7 @@ class EventoCodigo:
     servico: Optional[str] = None
     status: Optional[str] = None
     base: Optional[str] = None
+    base_cobranca: Optional[str] = None
     data_saida: Optional[date] = None
     data_coleta: Optional[date] = None
     id_coleta: Optional[int] = None
@@ -213,6 +214,7 @@ class ItemApuracao:
     data_competencia: Optional[date]
     servico: str
     base: Optional[str] = None
+    base_cobranca: Optional[str] = None
     codigo: Optional[str] = None
     id_saida: Optional[int] = None
     id_coleta: Optional[int] = None
@@ -222,6 +224,8 @@ class ItemApuracao:
     is_grande: bool = False
     status_operacional: Optional[str] = None
     no_bruto: bool = False
+    escopo_preco: str = "bases"
+    preco_unitario: Optional[Decimal] = None
 
     @property
     def faturavel(self) -> bool:
@@ -266,6 +270,12 @@ class Apuracao:
     hash: str
     ajustes: List[Ajuste] = field(default_factory=list)
     valores_ajustes: Dict[int, Decimal] = field(default_factory=dict)
+    dual: bool = False
+    preco_sellers: Optional[Decimal] = None
+    qtd_sellers: int = 0
+    qtd_bases: int = 0
+    valor_sellers: Decimal = Decimal("0.00")
+    valor_bases: Decimal = Decimal("0.00")
 
     @property
     def bloqueantes(self) -> List[Divergencia]:
@@ -506,6 +516,8 @@ def apurar(
     codigos_ja_faturados: Iterable[str] = (),
     ajustes: Iterable[Ajuste] = (),
     lotes_avulso: Mapping[int, LoteAvulso] | None = None,
+    preco_sellers: Optional[Decimal] = None,
+    classificar_escopo: Optional[Callable[["ItemApuracao"], str]] = None,
 ) -> Apuracao:
     if modelo not in MODELOS:
         raise ValueError(f"Modelo comercial inválido: {modelo}")
@@ -553,6 +565,7 @@ def apurar(
                         data_competencia=e0.data_coleta or e0.data_entrada or e0.data_saida,
                         servico=servico_bucket(e0.servico),
                         base=e0.base,
+                        base_cobranca=e0.base_cobranca or e0.base,
                         codigo=chave,
                         id_saida=e0.id_saida,
                         id_coleta=e0.id_coleta,
@@ -576,6 +589,7 @@ def apurar(
                         data_competencia=data_comp,
                         servico=servico_bucket(principal.servico),
                         base=principal.base,
+                        base_cobranca=principal.base_cobranca or principal.base,
                         codigo=chave,
                         id_saida=principal.id_saida,
                         id_coleta=principal.id_coleta,
@@ -600,6 +614,7 @@ def apurar(
             data_competencia=data_comp,
             servico=servico_bucket(principal.servico),
             base=principal.base,
+            base_cobranca=principal.base_cobranca or principal.base,
             codigo=chave,
             id_saida=principal.id_saida,
             id_coleta=principal.id_coleta,
@@ -648,6 +663,7 @@ def apurar(
                     data_competencia=extra.data_saida or extra.data_coleta or extra.data_entrada,
                     servico=servico_bucket(extra.servico),
                     base=extra.base,
+                    base_cobranca=extra.base_cobranca or extra.base,
                     codigo=chave,
                     id_saida=extra.id_saida,
                     id_coleta=extra.id_coleta,
@@ -741,6 +757,7 @@ def apurar(
                 data_competencia=m.data,
                 servico=m.servico,
                 base=m.base,
+                base_cobranca=m.base,
                 id_coleta=m.id_coleta,
                 quantidade=qtd,
                 no_bruto=True,
@@ -768,27 +785,53 @@ def apurar(
             )
         )
 
+    dual = preco_sellers is not None
+    preco_sellers_val = Decimal(str(preco_sellers)) if dual else None
+    if classificar_escopo is not None:
+        for it in itens:
+            it.escopo_preco = classificar_escopo(it) or "bases"
+
+    def _unitario(it: ItemApuracao) -> Decimal:
+        if dual and it.escopo_preco == "sellers" and preco_sellers_val is not None:
+            return preco_sellers_val
+        return preco_val
+
+    for it in itens:
+        it.preco_unitario = _unitario(it)
+
+    def _soma(filtro) -> Decimal:
+        return sum((_unitario(it) * it.quantidade for it in itens if filtro(it)), start=Decimal("0")).quantize(CENT)
+
     # Totais
     qtd_bruto = sum(it.quantidade for it in itens if it.no_bruto)
     qtd_cancelados = sum(it.quantidade for it in itens if it.no_bruto and it.cancelado)
     qtd_faturavel = qtd_bruto - qtd_cancelados
     qtd_desconsiderados = sum(it.quantidade for it in itens if not it.no_bruto)
+    qtd_sellers = sum(it.quantidade for it in itens if it.faturavel and it.escopo_preco == "sellers")
+    qtd_bases = sum(it.quantidade for it in itens if it.faturavel and it.escopo_preco != "sellers")
+    valor_sellers = _soma(lambda it: it.faturavel and it.escopo_preco == "sellers")
+    valor_bases = _soma(lambda it: it.faturavel and it.escopo_preco != "sellers")
 
     composicao: List[LinhaComposicao] = []
     for cls in CLASSIFICACOES_BRUTO:
-        q = sum(it.quantidade for it in itens if it.no_bruto and it.classificacao == cls)
+        grupo = [it for it in itens if it.no_bruto and it.classificacao == cls]
+        q = sum(it.quantidade for it in grupo)
         if q:
-            composicao.append(LinhaComposicao(cls, q, (preco_val * q).quantize(CENT)))
+            composicao.append(LinhaComposicao(cls, q, _soma(lambda it, c=cls: it.no_bruto and it.classificacao == c)))
     if qtd_cancelados:
         composicao.append(
-            LinhaComposicao("cancelado", -qtd_cancelados, (-preco_val * qtd_cancelados).quantize(CENT))
+            LinhaComposicao(
+                "cancelado",
+                -qtd_cancelados,
+                (-_soma(lambda it: it.no_bruto and it.cancelado)),
+            )
         )
     n_dup = sum(1 for it in itens if it.motivo == "duplicidade")
     if n_dup:
         composicao.append(LinhaComposicao("duplicidade", n_dup, Decimal("0.00")))
 
     lista_ajustes = list(ajustes)
-    valor_pacotes = (preco_val * qtd_faturavel).quantize(CENT)
+    valor_pacotes = _soma(lambda it: it.faturavel)
     valores_ajustes = calcular_ajustes(valor_pacotes, lista_ajustes)
     valor_ajustes = sum(valores_ajustes.values(), start=Decimal("0")).quantize(CENT)
     for cls, filtro in (
@@ -868,6 +911,8 @@ def apurar(
         preco=preco_val,
         itens=itens,
         ajustes=lista_ajustes,
+        preco_sellers=preco_sellers_val,
+        dual=dual,
     )
     return Apuracao(
         modelo=modelo,
@@ -887,6 +932,12 @@ def apurar(
         hash=hash_,
         ajustes=lista_ajustes,
         valores_ajustes=valores_ajustes,
+        dual=dual,
+        preco_sellers=preco_sellers_val,
+        qtd_sellers=qtd_sellers,
+        qtd_bases=qtd_bases,
+        valor_sellers=valor_sellers,
+        valor_bases=valor_bases,
     )
 
 
@@ -898,23 +949,43 @@ def calcular_hash(
     preco: Decimal,
     itens: Sequence[ItemApuracao],
     ajustes: Sequence[Ajuste] = (),
+    preco_sellers: Optional[Decimal] = None,
+    dual: bool = False,
 ) -> str:
     """Hash das entradas da apuração. Muda se a operação, o preço ou os ajustes mudarem."""
-    linhas = sorted(
-        (
-            it.tipo,
-            it.codigo or "",
-            it.id_coleta or 0,
-            it.servico,
-            it.origem,
-            it.status_financeiro,
-            it.motivo or "",
-            it.quantidade,
-            it.data_competencia.isoformat() if it.data_competencia else "",
-            it.id_saida or 0,
+    if dual:
+        linhas = sorted(
+            (
+                it.tipo,
+                it.codigo or "",
+                it.id_coleta or 0,
+                it.servico,
+                it.origem,
+                it.status_financeiro,
+                it.motivo or "",
+                it.quantidade,
+                it.data_competencia.isoformat() if it.data_competencia else "",
+                it.id_saida or 0,
+                it.escopo_preco or "bases",
+            )
+            for it in itens
         )
-        for it in itens
-    )
+    else:
+        linhas = sorted(
+            (
+                it.tipo,
+                it.codigo or "",
+                it.id_coleta or 0,
+                it.servico,
+                it.origem,
+                it.status_financeiro,
+                it.motivo or "",
+                it.quantidade,
+                it.data_competencia.isoformat() if it.data_competencia else "",
+                it.id_saida or 0,
+            )
+            for it in itens
+        )
     payload = {
         "modelo": modelo,
         "inicio": periodo_inicio.isoformat(),
@@ -925,6 +996,9 @@ def calcular_hash(
             (a.id, a.tipo, str(a.valor), a.escopo, str(a.percentual or "")) for a in ajustes
         ),
     }
+    if dual:
+        payload["preco_sellers"] = str(Decimal(str(preco_sellers or 0)).normalize())
+        payload["dual"] = True
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 

@@ -21,6 +21,7 @@ from models import (  # classe do models.py com __tablename__ = "base"
     MotoboySubBase,
     Owner,
     Saida,
+    SaidaHistorico,
     User,
 )
 from base_import_service import (
@@ -84,6 +85,23 @@ def _propagar_nome_base(db: Session, sub_base: str, nome_antigo: str, nome_novo:
             )
             .values(base=novo)
         )
+    from cobranca_dual_pure import renomear_payload_transferencia
+
+    padrao = antigo.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    historicos = db.scalars(
+        select(SaidaHistorico)
+        .join(Saida, Saida.id_saida == SaidaHistorico.id_saida)
+        .where(
+            Saida.sub_base == sub_base,
+            SaidaHistorico.evento == "base_transferida",
+            SaidaHistorico.payload.is_not(None),
+            SaidaHistorico.payload.ilike(f"%{padrao}%", escape="\\"),
+        )
+    ).all()
+    for hist in historicos:
+        atualizado = renomear_payload_transferencia(hist.payload, antigo, novo)
+        if atualizado is not None:
+            hist.payload = atualizado
 
 # =========================
 # Schemas
@@ -99,6 +117,7 @@ class BaseCreate(BaseModel):
     agenda_coleta_confirmada: bool = False
     periodo_fechamento: Optional[str] = None
     entrega_pedidos: Optional[bool] = None
+    cobranca_seller: Optional[bool] = None
 
     @field_validator("dias_coleta")
     @classmethod
@@ -137,6 +156,7 @@ class BaseOut(BaseModel):
     ml_contas: List[Dict[str, Any]] = Field(default_factory=list)
     entrega_pedidos: bool = False
     tem_autenticacao: bool = False
+    cobranca_seller: bool = False
     model_config = ConfigDict(from_attributes=True)
 
 class BaseUpdate(BaseModel):
@@ -150,6 +170,7 @@ class BaseUpdate(BaseModel):
     agenda_coleta_confirmada: Optional[bool] = None
     periodo_fechamento: Optional[str] = None
     entrega_pedidos: Optional[bool] = None
+    cobranca_seller: Optional[bool] = None
 
     @field_validator("dias_coleta")
     @classmethod
@@ -303,6 +324,7 @@ def _base_to_out(
         endereco_completo=endereco_completo,
         entrega_pedidos=bool(getattr(obj, "entrega_pedidos", False)),
         tem_autenticacao=bool(tem_autenticacao),
+        cobranca_seller=bool(getattr(obj, "cobranca_seller", False)),
     )
 
 
@@ -384,12 +406,19 @@ def criar_precos_base(
         agenda_coleta_confirmada=bool(payload.agenda_coleta_confirmada),
         periodo_fechamento=payload.periodo_fechamento,
         entrega_pedidos=False,
+        cobranca_seller=False,
     )
 
     db.add(obj)
     db.flush()
     if not (obj.base or "").strip():
         obj.base = f"Seller {int(obj.id_base)}"
+    from cobranca_seller_service import aplicar_cobranca_seller, padrao_cobranca_seller_ao_criar
+
+    if payload.cobranca_seller is True:
+        aplicar_cobranca_seller(db, owner=owner, base=obj, cobranca_seller=True)
+    elif padrao_cobranca_seller_ao_criar(owner):
+        obj.cobranca_seller = True
     if payload.entrega_pedidos:
         from base_parceira_service import aplicar_entrega_pedidos
 
@@ -583,6 +612,16 @@ def patch_base(
             owner=owner_da_sub_base(db, sub_base_user),
             base=obj,
             entrega_pedidos=bool(body.entrega_pedidos),
+        )
+    if body.cobranca_seller is not None:
+        from cobranca_seller_service import aplicar_cobranca_seller
+        from base_parceira_service import owner_da_sub_base
+
+        aplicar_cobranca_seller(
+            db,
+            owner=owner_da_sub_base(db, sub_base_user),
+            base=obj,
+            cobranca_seller=bool(body.cobranca_seller),
         )
 
     try:

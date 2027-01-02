@@ -195,7 +195,16 @@ def _seller_existente(
 
 
 def _criar_seller(db: Session, sub_base: str, nome: str) -> BasePreco:
-    row = BasePreco(base=nome, sub_base=sub_base, username=None, shopee=0, ml=0, avulso=0, ativo=True)
+    row = BasePreco(
+        base=nome,
+        sub_base=sub_base,
+        username=None,
+        shopee=0,
+        ml=0,
+        avulso=0,
+        ativo=True,
+        cobranca_seller=True,
+    )
     db.add(row)
     db.flush()
     if not (row.base or "").strip():
@@ -328,6 +337,9 @@ def vincular_ml_onboarding(db: Session, ctx, user_id_ml: int, nickname: Optional
     for conexao in conexoes:
         conexao.id_base = int(base.id_base)
         conexao.atualizado_em = agora
+    from cobranca_seller_service import marcar_cobranca_seller
+
+    marcar_cobranca_seller(base)
     ctx.id_base = int(base.id_base)
     ctx.uso.id_base = ctx.id_base
     ctx.uso.ml_autorizado = True
@@ -373,6 +385,9 @@ def vincular_shopee_onboarding(db: Session, ctx, shop_id: int, nickname: Optiona
         return False
     for token in tokens:
         token.id_base = int(base.id_base)
+    from cobranca_seller_service import marcar_cobranca_seller
+
+    marcar_cobranca_seller(base)
     ctx.id_base = int(base.id_base)
     ctx.uso.id_base = ctx.id_base
     ctx.uso.shopee_autorizado = True

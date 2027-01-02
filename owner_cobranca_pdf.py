@@ -203,7 +203,12 @@ def gerar_demonstrativo_pdf(
     resumo = Table(
         [[
             Paragraph(
-                f"{_int(fech.qtd_faturavel)} pacotes × {_preco(fech.preco_unitario)}"
+                (
+                    f"Sellers {_int(fech.qtd_sellers)} × {_preco(fech.preco_sellers)}"
+                    f" · Bases {_int(fech.qtd_bases)} × {_preco(fech.preco_bases)}"
+                    if getattr(fech, "preco_sellers", None) is not None
+                    else f"{_int(fech.qtd_faturavel)} pacotes × {_preco(fech.preco_unitario)}"
+                )
                 + (" + ajustes" if Decimal(str(fech.valor_ajustes or 0)) != 0 else ""),
                 st["val"],
             ),
@@ -241,11 +246,29 @@ def gerar_demonstrativo_pdf(
         ])
     preco = Decimal(str(fech.preco_unitario))
     idx_subtotal = len(linhas)
-    linhas.append(["Subtotal bruto", _int(fech.qtd_bruto), _brl(preco * fech.qtd_bruto)])
-    if fech.qtd_cancelados:
-        linhas.append([
-            "(−) Cancelados", f"−{_int(fech.qtd_cancelados)}", _brl(-preco * fech.qtd_cancelados),
-        ])
+    if getattr(fech, "preco_sellers", None) is not None:
+        bruto_dual = sum(
+            (
+                Decimal(str(c.valor))
+                for c in composicao
+                if c.classificacao not in ("duplicidade", "cancelado") and c.classificacao not in CLASSES_AJUSTE
+            ),
+            start=Decimal("0"),
+        )
+        linhas.append(["Subtotal bruto", _int(fech.qtd_bruto), _brl(bruto_dual)])
+        if fech.qtd_cancelados:
+            cancel_val = next((c.valor for c in composicao if c.classificacao == "cancelado"), 0)
+            linhas.append([
+                "(−) Cancelados", f"−{_int(fech.qtd_cancelados)}", _brl(cancel_val),
+            ])
+        linhas.append(["Sellers", _int(fech.qtd_sellers), _brl(fech.valor_sellers)])
+        linhas.append(["Bases", _int(fech.qtd_bases), _brl(fech.valor_bases)])
+    else:
+        linhas.append(["Subtotal bruto", _int(fech.qtd_bruto), _brl(preco * fech.qtd_bruto)])
+        if fech.qtd_cancelados:
+            linhas.append([
+                "(−) Cancelados", f"−{_int(fech.qtd_cancelados)}", _brl(-preco * fech.qtd_cancelados),
+            ])
     linhas.append(["Pacotes faturáveis", _int(fech.qtd_faturavel), _brl(fech.valor_pacotes)])
     tc = Table(linhas, colWidths=[largura * 0.56, largura * 0.18, largura * 0.26])
     n = len(linhas)
@@ -265,8 +288,12 @@ def gerar_demonstrativo_pdf(
     el.append(tc)
     el.append(Spacer(1, 2 * mm))
     el.append(Paragraph(
-        f"Preço unitário do período: {_preco(fech.preco_unitario)} por pacote. "
-        "Cancelados aparecem só como dedução do subtotal bruto.",
+        (
+            f"Preço de sellers: {_preco(fech.preco_sellers)}. Preço de bases: {_preco(fech.preco_bases)}. "
+            if getattr(fech, "preco_sellers", None) is not None
+            else f"Preço unitário do período: {_preco(fech.preco_unitario)} por pacote. "
+        )
+        + "Cancelados aparecem só como dedução do subtotal bruto.",
         st["nota"],
     ))
 
@@ -342,19 +369,32 @@ def gerar_demonstrativo_pdf(
         el.append(PageBreak())
         el.append(Paragraph("Anexo — pacotes cobrados", st["sec"]))
         excedeu = len(lista_itens) > limite_anexo
-        li = [["Data", "Código", "Serviço", "Origem", "Qtd."]]
+        dual_anexo = getattr(fech, "preco_sellers", None) is not None
+        li = (
+            [["Data", "Código", "Serviço", "Origem", "Preço", "Qtd."]]
+            if dual_anexo
+            else [["Data", "Código", "Serviço", "Origem", "Qtd."]]
+        )
         for it in lista_itens[:limite_anexo]:
-            li.append([
+            lado = {"sellers": "Sellers", "bases": "Bases"}.get(getattr(it, "escopo_preco", None) or "", "—")
+            linha = [
                 _data(it.data_competencia),
                 it.codigo or "Coleta manual",
                 SERVICO_LABELS.get(it.servico or "", it.servico or ""),
                 ORIGEM_LABELS.get(it.origem, it.origem or ""),
-                _int(it.quantidade),
-            ])
+            ]
+            if dual_anexo:
+                linha.append(lado)
+            linha.append(_int(it.quantidade))
+            li.append(linha)
         tabela = _tabela_simples(
             li,
-            [largura * 0.16, largura * 0.36, largura * 0.18, largura * 0.18, largura * 0.12],
-            alinhar_direita=(4,),
+            (
+                [largura * 0.14, largura * 0.30, largura * 0.16, largura * 0.16, largura * 0.14, largura * 0.10]
+                if dual_anexo
+                else [largura * 0.16, largura * 0.36, largura * 0.18, largura * 0.18, largura * 0.12]
+            ),
+            alinhar_direita=((5,) if dual_anexo else (4,)),
         )
         tabela.setStyle(TableStyle([("FONTSIZE", (0, 0), (-1, -1), 8)]))
         el.append(tabela)

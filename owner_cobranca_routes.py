@@ -85,6 +85,7 @@ DECISAO_LABELS = {
 ACAO_LABELS = {
     "conferir": "Conferido",
     "fechar": "Fechado",
+    "gerar": "Cobrança gerada",
     "informar": "Marcado como informado",
     "reabrir": "Reaberto",
     "anular": "Anulado",
@@ -153,6 +154,11 @@ def _item_dict(it: Any) -> Dict[str, Any]:
         "quantidade": int(it.quantidade or 0),
         "is_grande": bool(it.is_grande),
         "status_operacional": _status_operacional(it.status_operacional),
+        "escopo_preco": getattr(it, "escopo_preco", None),
+        "escopo_preco_label": {"sellers": "Sellers", "bases": "Bases"}.get(
+            getattr(it, "escopo_preco", None) or "", None
+        ),
+        "preco_unitario": _preco(getattr(it, "preco_unitario", None)),
     }
 
 
@@ -187,7 +193,59 @@ def _config_dict(cfg) -> Dict[str, Any]:
         "endereco": cfg.endereco,
         "contato_financeiro": cfg.contato_financeiro,
         "observacao": cfg.observacao,
+        "dias_faturamento": getattr(cfg, "dias_faturamento", None),
     }
+
+
+def _lados_dict(tot: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    if not tot.get("dual"):
+        return None
+    return {
+        "sellers": {
+            "quantidade": tot.get("qtd_sellers") or 0,
+            "preco_unitario": _preco(tot.get("preco_sellers")),
+            "valor": _money(tot.get("valor_sellers")),
+        },
+        "bases": {
+            "quantidade": tot.get("qtd_bases") or 0,
+            "preco_unitario": _preco(tot.get("preco_bases")),
+            "valor": _money(tot.get("valor_bases")),
+        },
+    }
+
+
+def _faturar_em_json(a) -> Dict[str, Any]:
+    from aniversario_greeting import hoje_sao_paulo
+    from owner_cobranca_faturamento_pure import (
+        ESTADO_LABELS,
+        calcular_data_faturamento,
+        estado_faturamento,
+        rotulo_faturar_em,
+    )
+
+    gerada = a.fechamento is not None
+    if gerada:
+        data = getattr(a.fechamento, "data_faturamento", None)
+        dias = (a.fechamento.config_snapshot or {}).get("dias_faturamento") if data is not None else None
+    else:
+        dias = getattr(a.config, "dias_faturamento", None)
+        data = calcular_data_faturamento(a.periodo_fim, dias)
+    estado = estado_faturamento(data, hoje_sao_paulo(), gerada=gerada)
+    return {
+        "data": _iso(data),
+        "dias": dias,
+        "estado": estado,
+        "label": ESTADO_LABELS.get(estado, estado),
+        "rotulo": rotulo_faturar_em(data, dias),
+    }
+
+
+def _parceria_json(owner) -> Dict[str, Any]:
+    from aniversario_greeting import hoje_sao_paulo
+    from owner_cobranca_faturamento_pure import texto_parceria
+
+    criado = getattr(owner, "criado_em", None)
+    return {"criado_em": _iso(criado), "texto": texto_parceria(criado, hoje_sao_paulo())}
 
 
 def _owner_dict(owner) -> Dict[str, Any]:
@@ -197,6 +255,7 @@ def _owner_dict(owner) -> Dict[str, Any]:
         "username": owner.username,
         "sub_base": owner.sub_base,
         "teste": bool(owner.teste),
+        "criado_em": _iso(getattr(owner, "criado_em", None)),
     }
 
 
@@ -303,6 +362,11 @@ def _linha_lista(a: svc.ApuracaoOwner) -> Dict[str, Any]:
         "fonte": "snapshot" if a.fechamento is not None else "previa",
         "fechamento_id": a.fechamento.id if a.fechamento is not None else None,
         "divergencias": _contagem_divergencias(divs),
+        "dual": bool(tot.get("dual")),
+        "lados": _lados_dict(tot),
+        "faturar_em": _faturar_em_json(a),
+        "pode_gerar": a.fechamento is None and a.pode_gerar,
+        "parceria": _parceria_json(a.owner),
     }
 
 
@@ -488,6 +552,8 @@ def _detalhe(db: Session, a: svc.ApuracaoOwner) -> Dict[str, Any]:
             "valor_pacotes": _money(tot["valor_pacotes"]),
             "valor_ajustes": _money(tot["valor_ajustes"]),
             "valor_total": _money(tot["valor_total"]),
+            "dual": bool(tot.get("dual")),
+            "lados": _lados_dict(tot),
         },
         "composicao": composicao,
         "explicacao_modelo": EXPLICACAO_MODELO.get(modelo, ""),
@@ -504,7 +570,10 @@ def _detalhe(db: Session, a: svc.ApuracaoOwner) -> Dict[str, Any]:
         "hash": hash_,
         "pode_conferir": a.fechamento is None and a.pode_conferir,
         "pode_fechar": a.fechamento is None and a.pode_fechar,
+        "pode_gerar": a.fechamento is None and a.pode_gerar,
         "motivo_bloqueio_fechar": a.motivo_bloqueio_fechar,
+        "faturar_em": _faturar_em_json(a),
+        "parceria": _parceria_json(owner),
     }
 
 
@@ -595,7 +664,8 @@ def _config_resposta(db: Session, owner) -> Dict[str, Any]:
     cfg = svc.obter_config(db, owner)
     precos = svc.listar_precos(db, owner.id_owner)
     hoje = date.today()
-    vigente = svc.preco_vigente(precos, hoje)
+    vigente = svc.preco_vigente(precos, hoje, "bases")
+    vigente_sellers = svc.preco_vigente(precos, hoje, "sellers")
     ini_atual, fim_atual = periodo_de(hoje, cfg.periodicidade)
     return {
         "owner": _owner_dict(owner),
@@ -607,6 +677,8 @@ def _config_resposta(db: Session, owner) -> Dict[str, Any]:
             "modo_operacao": owner.modo_operacao or "codigo",
         },
         "preco_vigente": _preco(vigente.valor) if vigente else None,
+        "preco_vigente_sellers": _preco(vigente_sellers.valor) if vigente_sellers else None,
+        "dois_precos": vigente_sellers is not None,
         "periodo_atual": {"inicio": _iso(ini_atual), "fim": _iso(fim_atual)},
         "precos": [
             {
@@ -615,6 +687,8 @@ def _config_resposta(db: Session, owner) -> Dict[str, Any]:
                 "inicio": _iso(p.inicio),
                 "fim": _iso(p.fim),
                 "motivo": p.motivo,
+                "escopo": getattr(p, "escopo", None) or "bases",
+                "escopo_label": "Sellers" if (getattr(p, "escopo", None) or "bases") == "sellers" else "Bases",
                 "criado_em": _iso(p.criado_em),
             }
             for p in precos
@@ -632,12 +706,14 @@ class ConfiguracaoIn(BaseModel):
     endereco: Optional[str] = Field(None, max_length=300)
     contato_financeiro: Optional[str] = Field(None, max_length=200)
     observacao: Optional[str] = Field(None, max_length=1000)
+    dias_faturamento: Optional[int] = Field(None, ge=0, le=365)
 
 
 class PrecoIn(BaseModel):
     valor: Decimal = Field(..., ge=0, max_digits=12, decimal_places=4)
     inicio: date
     motivo: Optional[str] = Field(None, max_length=300)
+    escopo: Literal["bases", "sellers"] = "bases"
 
 
 @router.get("/owners/{owner_id}/configuracao")
@@ -666,7 +742,9 @@ def post_preco(
     user: User = Depends(require_root),
 ):
     owner = svc.carregar_owner(db, owner_id)
-    svc.adicionar_preco(db, owner, user, valor=body.valor, inicio=body.inicio, motivo=body.motivo)
+    svc.adicionar_preco(
+        db, owner, user, valor=body.valor, inicio=body.inicio, motivo=body.motivo, escopo=body.escopo
+    )
     db.commit()
     return _config_resposta(db, owner)
 
@@ -810,6 +888,25 @@ def post_fechar(
     owner = svc.carregar_owner(db, owner_id)
     ini, fim = _periodo(body.data_inicio, body.data_fim)
     svc.fechar(db, owner, user, ini, fim, hash_confirmado=body.hash, observacao=body.observacao)
+    db.commit()
+    return _detalhe(db, svc.apurar_owner(db, owner, ini, fim))
+
+
+class GerarIn(PeriodoIn):
+    observacao: Optional[str] = Field(None, max_length=500)
+
+
+@router.post("/apuracoes/{owner_id}/gerar", status_code=201)
+def post_gerar(
+    owner_id: int,
+    body: GerarIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_root),
+):
+    """Fecha o período sem o passo Conferir. O demonstrativo sai do fechamento."""
+    owner = svc.carregar_owner(db, owner_id)
+    ini, fim = _periodo(body.data_inicio, body.data_fim)
+    svc.gerar(db, owner, user, ini, fim, observacao=body.observacao)
     db.commit()
     return _detalhe(db, svc.apurar_owner(db, owner, ini, fim))
 
@@ -972,6 +1069,8 @@ CSV_COLUNAS = [
     ("origem_label", "Origem"),
     ("servico_label", "Serviço"),
     ("base", "Base"),
+    ("escopo_preco_label", "Preço aplicado"),
+    ("preco_unitario", "Preço unitário"),
     ("quantidade", "Quantidade"),
     ("status_financeiro_label", "Situação"),
     ("motivo_label", "Motivo"),

@@ -42,6 +42,9 @@ def test_todas_as_rotas_exigem_root():
     caminhos = {(m, r.path) for r in router.routes for m in r.methods}
     assert ("POST", "/admin/cobranca-owners/apuracoes/{owner_id}/ajustes") in caminhos
     assert ("DELETE", "/admin/cobranca-owners/apuracoes/{owner_id}/ajustes/{ajuste_id}") in caminhos
+    assert ("POST", "/admin/cobranca-owners/apuracoes/{owner_id}/gerar") in caminhos
+    assert ("POST", "/admin/cobranca-owners/apuracoes/{owner_id}/fechar") in caminhos
+    assert ("POST", "/admin/cobranca-owners/apuracoes/{owner_id}/conferir") in caminhos
 
 
 def test_menu_so_para_root():
