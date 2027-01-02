@@ -136,6 +136,49 @@ def _status_nao_cancelado():
     return func.lower(func.coalesce(Saida.status, "")).notin_(STATUS_CANCELADOS)
 
 
+def pacotes_da_coleta(shopee: Optional[int], mercado_livre: Optional[int], avulso: Optional[int]) -> int:
+    """Quantidade de pacotes de um registro de coleta."""
+    return int(shopee or 0) + int(mercado_livre or 0) + int(avulso or 0)
+
+
+def stmt_pacotes_coleta_por_owner(
+    sub_bases: Sequence[str],
+    dt_min: datetime,
+    dt_max: datetime,
+):
+    """Pacotes coletados por owner. Lote importado conta os pacotes, não o registro."""
+    from models import Coleta
+
+    pacotes = (
+        func.coalesce(Coleta.shopee, 0)
+        + func.coalesce(Coleta.mercado_livre, 0)
+        + func.coalesce(Coleta.avulso, 0)
+    )
+    return (
+        select(Coleta.sub_base, func.coalesce(func.sum(pacotes), 0))
+        .where(
+            Coleta.sub_base.in_(sub_bases),
+            Coleta.timestamp >= dt_min,
+            Coleta.timestamp <= dt_max,
+            (Coleta.shopee != 0)
+            | (Coleta.mercado_livre != 0)
+            | (Coleta.avulso != 0)
+            | (Coleta.valor_total != 0),
+        )
+        .group_by(Coleta.sub_base)
+    )
+
+
+def buscar_pacotes_coleta_periodo(
+    db: Session,
+    sub_bases: Sequence[str],
+    dt_min: datetime,
+    dt_max: datetime,
+) -> Dict[str, int]:
+    rows = db.execute(stmt_pacotes_coleta_por_owner(sub_bases, dt_min, dt_max)).all()
+    return {sb: int(qtd or 0) for sb, qtd in rows}
+
+
 def buscar_ids_coleta_periodo(
     db: Session,
     sub_bases: Sequence[str],

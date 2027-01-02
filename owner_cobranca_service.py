@@ -47,6 +47,7 @@ from owner_cobranca_engine import (
     valor_ajuste_assinado,
 )
 from models import (
+    BasePreco,
     BaseSellerDados,
     Owner,
     OwnerApuracao,
@@ -59,6 +60,8 @@ from models import (
     OwnerFechamentoItem,
     OwnerPrecoVigencia,
     OwnerUnidadeFaturada,
+    Saida,
+    SaidaHistorico,
     User,
 )
 
@@ -113,18 +116,31 @@ def obter_config(db: Session, owner: Owner) -> OwnerConfiguracaoCobranca:
     )
 
 
-def listar_precos(db: Session, owner_id: int) -> List[OwnerPrecoVigencia]:
-    return list(
-        db.scalars(
-            select(OwnerPrecoVigencia)
-            .where(OwnerPrecoVigencia.owner_id == owner_id)
-            .order_by(OwnerPrecoVigencia.inicio.desc())
-        ).all()
-    )
+def _escopo_preco(valor: Optional[str]) -> str:
+    raw = (valor or "bases").strip().lower()
+    return raw if raw in ("bases", "sellers") else "bases"
 
 
-def preco_vigente(precos: Sequence[OwnerPrecoVigencia], em: date) -> Optional[OwnerPrecoVigencia]:
-    candidatos = [p for p in precos if p.inicio <= em and (p.fim is None or p.fim >= em)]
+def listar_precos(
+    db: Session, owner_id: int, escopo: Optional[str] = None
+) -> List[OwnerPrecoVigencia]:
+    stmt = select(OwnerPrecoVigencia).where(OwnerPrecoVigencia.owner_id == owner_id)
+    if escopo is not None:
+        stmt = stmt.where(OwnerPrecoVigencia.escopo == _escopo_preco(escopo))
+    return list(db.scalars(stmt.order_by(OwnerPrecoVigencia.inicio.desc())).all())
+
+
+def preco_vigente(
+    precos: Sequence[OwnerPrecoVigencia], em: date, escopo: str = "bases"
+) -> Optional[OwnerPrecoVigencia]:
+    esc = _escopo_preco(escopo)
+    candidatos = [
+        p
+        for p in precos
+        if _escopo_preco(getattr(p, "escopo", None)) == esc
+        and p.inicio <= em
+        and (p.fim is None or p.fim >= em)
+    ]
     return max(candidatos, key=lambda p: p.inicio) if candidatos else None
 
 
@@ -171,6 +187,13 @@ def salvar_config(db: Session, owner: Owner, user: User, dados: Dict[str, Any]) 
         if campo in dados:
             valor = dados.get(campo)
             setattr(cfg, campo, (str(valor).strip() or None) if valor is not None else None)
+    if "dias_faturamento" in dados:
+        from owner_cobranca_faturamento_pure import normalizar_dias_faturamento
+
+        try:
+            cfg.dias_faturamento = normalizar_dias_faturamento(dados.get("dias_faturamento"))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
     if dados.get("confirmar"):
         cfg.status = "confirmado"
         cfg.confirmado_por = user.id
@@ -183,10 +206,18 @@ def salvar_config(db: Session, owner: Owner, user: User, dados: Dict[str, Any]) 
 
 
 def adicionar_preco(
-    db: Session, owner: Owner, user: User, *, valor: Decimal, inicio: date, motivo: Optional[str]
+    db: Session,
+    owner: Owner,
+    user: User,
+    *,
+    valor: Decimal,
+    inicio: date,
+    motivo: Optional[str],
+    escopo: str = "bases",
 ) -> OwnerPrecoVigencia:
     if valor is None or Decimal(str(valor)) < 0:
         raise HTTPException(422, "Informe um preço maior ou igual a zero.")
+    escopo = _escopo_preco(escopo)
     fechado_depois = db.scalar(
         select(OwnerFechamento.id).where(
             OwnerFechamento.owner_id == owner.id_owner,
@@ -198,15 +229,16 @@ def adicionar_preco(
         raise HTTPException(
             409, "Já existe período fechado a partir desta data. O preço novo deve começar depois dele."
         )
-    precos = listar_precos(db, owner.id_owner)
+    precos = listar_precos(db, owner.id_owner, escopo)
     if any(p.inicio == inicio for p in precos):
         raise HTTPException(409, "Já existe um preço com início nesta data.")
-    anterior = preco_vigente(precos, inicio - timedelta(days=1))
+    anterior = preco_vigente(precos, inicio - timedelta(days=1), escopo)
     if anterior is not None and (anterior.fim is None or anterior.fim >= inicio):
         anterior.fim = inicio - timedelta(days=1)
     posterior = min((p for p in precos if p.inicio > inicio), key=lambda p: p.inicio, default=None)
     novo = OwnerPrecoVigencia(
         owner_id=owner.id_owner,
+        escopo=escopo,
         valor=Decimal(str(valor)),
         inicio=inicio,
         fim=(posterior.inicio - timedelta(days=1)) if posterior else None,
@@ -318,9 +350,34 @@ def _to_date(v: Any) -> Optional[date]:
     return v
 
 
+def _origens_transferencia(db: Session, sub_base: str, ids_saida: Iterable[int]) -> Dict[int, list]:
+    ids = [int(i) for i in ids_saida]
+    if not ids:
+        return {}
+    por_saida: Dict[int, list] = {}
+    for i in range(0, len(ids), 1000):
+        lote = ids[i : i + 1000]
+        rows = db.execute(
+            select(SaidaHistorico.id_saida, SaidaHistorico.payload)
+            .join(Saida, Saida.id_saida == SaidaHistorico.id_saida)
+            .where(
+                Saida.sub_base == sub_base,
+                SaidaHistorico.evento == "base_transferida",
+                SaidaHistorico.id_saida.in_(lote),
+            )
+            .order_by(SaidaHistorico.timestamp.asc(), SaidaHistorico.id.asc())
+        ).all()
+        for r in rows:
+            por_saida.setdefault(int(r.id_saida), []).append(r.payload)
+    return por_saida
+
+
 def carregar_eventos(db: Session, sub_base: str, ini: date, fim: date) -> List[EventoCodigo]:
+    from cobranca_dual_pure import origem_apos_transferencias
+
     t0, t1 = _bounds(ini, fim)
     rows = db.execute(sql_eventos_owner(), {"sb": sub_base, "ini": ini, "fim": fim, "t0": t0, "t1": t1}).all()
+    origens = _origens_transferencia(db, sub_base, (int(r.id_saida) for r in rows))
     return [
         EventoCodigo(
             id_saida=int(r.id_saida),
@@ -328,6 +385,7 @@ def carregar_eventos(db: Session, sub_base: str, ini: date, fim: date) -> List[E
             servico=r.servico,
             status=r.status,
             base=r.base,
+            base_cobranca=origem_apos_transferencias(r.base, origens.get(int(r.id_saida), ())),
             data_saida=_to_date(r.data),
             data_coleta=_to_date(r.coleta_ts),
             id_coleta=int(r.id_coleta) if r.id_coleta is not None and r.coleta_ts is not None else None,
@@ -534,6 +592,14 @@ class ApuracaoOwner:
         return self.status == "conferido" and not self.bloqueantes and self.motivo_bloqueio_fechar is None
 
     @property
+    def pode_gerar(self) -> bool:
+        return (
+            self.status in ("em_apuracao", "conferido")
+            and not self.bloqueantes
+            and self.motivo_bloqueio_fechar is None
+        )
+
+    @property
     def totais(self) -> Dict[str, Any]:
         if self.fechamento is not None:
             f = self.fechamento
@@ -546,6 +612,13 @@ class ApuracaoOwner:
                 "valor_ajustes": Decimal(f.valor_ajustes),
                 "valor_total": Decimal(f.valor_total),
                 "preco_unitario": Decimal(f.preco_unitario),
+                "dual": f.preco_sellers is not None,
+                "qtd_sellers": int(f.qtd_sellers or 0) if f.preco_sellers is not None else None,
+                "qtd_bases": int(f.qtd_bases or 0) if f.preco_sellers is not None else None,
+                "preco_sellers": Decimal(f.preco_sellers) if f.preco_sellers is not None else None,
+                "preco_bases": Decimal(f.preco_bases) if f.preco_bases is not None else Decimal(f.preco_unitario),
+                "valor_sellers": Decimal(f.valor_sellers) if f.valor_sellers is not None else None,
+                "valor_bases": Decimal(f.valor_bases) if f.valor_bases is not None else None,
             }
         a = self.apuracao
         return {
@@ -557,11 +630,61 @@ class ApuracaoOwner:
             "valor_ajustes": a.valor_ajustes,
             "valor_total": a.valor_total,
             "preco_unitario": a.preco if self.preco is not None else None,
+            "dual": bool(a.dual),
+            "qtd_sellers": a.qtd_sellers if a.dual else None,
+            "qtd_bases": a.qtd_bases if a.dual else None,
+            "preco_sellers": a.preco_sellers if a.dual else None,
+            "preco_bases": a.preco if a.dual else None,
+            "valor_sellers": a.valor_sellers if a.dual else None,
+            "valor_bases": a.valor_bases if a.dual else None,
         }
 
 
 def _ambos_modos(owner: Owner) -> bool:
     return (owner.modo_operacao or "codigo") == "ambos"
+
+
+def _mapas_clientes_cobranca(db: Session, sub_base: str) -> tuple[dict, dict, dict]:
+    from base_parceira_service import ids_base_autenticados
+    from owner_cobranca_engine import _norm_base
+
+    rows = db.scalars(select(BasePreco).where(BasePreco.sub_base == sub_base)).all()
+    ids = [int(r.id_base) for r in rows]
+    autenticados = ids_base_autenticados(db, sub_base, ids)
+    sellers: dict = {}
+    auth: dict = {}
+    entrega: dict = {}
+    for r in rows:
+        nome = _norm_base(r.base)
+        if not nome:
+            continue
+        sellers[nome] = bool(getattr(r, "cobranca_seller", False))
+        auth[nome] = int(r.id_base) in autenticados
+        entrega[nome] = bool(getattr(r, "entrega_pedidos", False))
+    return sellers, auth, entrega
+
+
+def _codigos_sync_seller(db: Session, sub_base: str, codigos: Iterable[str]) -> set:
+    from pedido_sincronizado import EVENTOS_SYNC_INTEGRACAO
+
+    wanted = {normalizar_codigo(c) for c in codigos if normalizar_codigo(c)}
+    if not wanted:
+        return set()
+    encontrados: set = set()
+    lista = list(wanted)
+    for i in range(0, len(lista), 1000):
+        lote = lista[i : i + 1000]
+        rows = db.execute(
+            select(Saida.codigo)
+            .join(SaidaHistorico, SaidaHistorico.id_saida == Saida.id_saida)
+            .where(
+                Saida.sub_base == sub_base,
+                SaidaHistorico.evento.in_(EVENTOS_SYNC_INTEGRACAO),
+                func.upper(func.trim(Saida.codigo)).in_(lote),
+            )
+        ).all()
+        encontrados.update(normalizar_codigo(r.codigo or "") for r in rows)
+    return wanted & encontrados
 
 
 def apurar_owner(
@@ -574,10 +697,13 @@ def apurar_owner(
     usar_snapshot: bool = True,
 ) -> ApuracaoOwner:
     """Snapshot se o período estiver fechado; senão, prévia ao vivo."""
-    hoje = hoje or date.today()
+    from aniversario_greeting import hoje_sao_paulo
+
+    hoje = hoje or hoje_sao_paulo()
     cfg = obter_config(db, owner)
     precos = listar_precos(db, owner.id_owner)
-    preco = preco_vigente(precos, ini)
+    preco = preco_vigente(precos, ini, "bases")
+    preco_sellers = preco_vigente(precos, ini, "sellers")
 
     if usar_snapshot:
         fech = fechamento_vigente(db, owner.id_owner, ini, fim)
@@ -602,11 +728,37 @@ def apurar_owner(
     decisoes = decisoes_ativas(db, owner.id_owner, ini, fim)
     ajustes = ajustes_pendentes(db, owner.id_owner, ini, fim)
 
+    from clientes_modo import clientes_modo_do_owner
+    from cobranca_dual_pure import codigo_preco_seller
+
+    sellers_nome, auth_nome, entrega_nome = _mapas_clientes_cobranca(db, sub_base)
+    sync_seller = _codigos_sync_seller(db, sub_base, (e.codigo for e in eventos))
+    modo = clientes_modo_do_owner(owner)
+
+    def _escopo_item(it) -> str:
+        return codigo_preco_seller(
+            codigo=it.codigo,
+            base_nome=it.base_cobranca or it.base,
+            clientes_modo=modo,
+            sellers_por_nome=sellers_nome,
+            autenticados_por_nome=auth_nome,
+            entrega_por_nome=entrega_nome,
+            codigos_sync_seller=sync_seller,
+        )
+
+    usar_dual = preco_sellers is not None
+    preco_bases_efetivo = preco
+    if preco_bases_efetivo is None and modo == "sellers" and preco_sellers is not None:
+        preco_bases_efetivo = preco_sellers
+    if not usar_dual and modo == "sellers" and preco is not None:
+        # Operação só sellers sem preço de sellers cadastrado: usa o preço atual.
+        usar_dual = False
+
     ap = apurar(
         modelo=cfg.modelo,
         periodo_inicio=ini,
         periodo_fim=fim,
-        preco=Decimal(preco.valor) if preco is not None else None,
+        preco=Decimal(preco_bases_efetivo.valor) if preco_bases_efetivo is not None else None,
         eventos=eventos,
         manuais=manuais,
         decisoes=[
@@ -624,6 +776,8 @@ def apurar_owner(
         codigos_ja_faturados=faturados,
         ajustes=[ajuste_para_engine(a) for a in ajustes],
         lotes_avulso=lotes,
+        preco_sellers=Decimal(preco_sellers.valor) if usar_dual else None,
+        classificar_escopo=_escopo_item if usar_dual else None,
     )
 
     divergencias: List[Divergencia] = []
@@ -635,7 +789,7 @@ def apurar_owner(
                 "Modelo comercial ainda não confirmado. Confirme em Configuração comercial.",
             )
         )
-    if preco is None:
+    if preco is None and not (modo == "sellers" and preco_sellers is not None):
         divergencias.append(
             Divergencia(NIVEL_BLOQUEANTE, "sem_preco", "Sem preço vigente no início do período.")
         )
@@ -698,7 +852,7 @@ def apurar_owner(
         config=cfg,
         periodo_inicio=ini,
         periodo_fim=fim,
-        preco=preco,
+        preco=preco_bases_efetivo,
         status=status,
         apuracao=ap,
         conferencia=conferencia,
@@ -979,6 +1133,57 @@ def fechar(
     hash_confirmado: str,
     observacao: Optional[str] = None,
 ) -> OwnerFechamento:
+    """Fecha um período já conferido. Conferir continua disponível."""
+    return _fechar_periodo(
+        db,
+        owner,
+        user,
+        ini,
+        fim,
+        hash_confirmado=hash_confirmado,
+        observacao=observacao,
+        exigir_conferido=True,
+        acao="fechar",
+    )
+
+
+def gerar(
+    db: Session,
+    owner: Owner,
+    user: User,
+    ini: date,
+    fim: date,
+    *,
+    observacao: Optional[str] = None,
+) -> OwnerFechamento:
+    """Fecha o período sem Conferir. O aceite é o próprio gerar."""
+    return _fechar_periodo(
+        db,
+        owner,
+        user,
+        ini,
+        fim,
+        hash_confirmado=None,
+        observacao=observacao,
+        exigir_conferido=False,
+        acao="gerar",
+    )
+
+
+def _fechar_periodo(
+    db: Session,
+    owner: Owner,
+    user: User,
+    ini: date,
+    fim: date,
+    *,
+    hash_confirmado: Optional[str],
+    observacao: Optional[str],
+    exigir_conferido: bool,
+    acao: str,
+) -> OwnerFechamento:
+    from owner_cobranca_faturamento_pure import calcular_data_faturamento
+
     _travar_periodo(db, owner.id_owner, ini, fim)
     if fechamento_vigente(db, owner.id_owner, ini, fim) is not None:
         raise HTTPException(409, "Este período já foi fechado.")
@@ -988,10 +1193,11 @@ def fechar(
         raise HTTPException(409, atual.bloqueantes[0].mensagem)
     if atual.motivo_bloqueio_fechar:
         raise HTTPException(409, atual.motivo_bloqueio_fechar)
-    if atual.status != "conferido":
-        raise HTTPException(409, "Confira o período antes de fechar.")
-    if not hash_confirmado or hash_confirmado != ap.hash:
-        raise HTTPException(409, "Os números mudaram desde a conferência. Revise e confira de novo.")
+    if exigir_conferido:
+        if atual.status != "conferido":
+            raise HTTPException(409, "Confira o período antes de fechar.")
+        if not hash_confirmado or hash_confirmado != ap.hash:
+            raise HTTPException(409, "Os números mudaram desde a conferência. Revise e confira de novo.")
 
     cfg = atual.config
     versao_atual = db.scalar(
@@ -1019,12 +1225,22 @@ def fechar(
         valor_ajustes=ap.valor_ajustes,
         valor_total=ap.valor_total,
         hash=ap.hash,
+        data_faturamento=calcular_data_faturamento(fim, getattr(cfg, "dias_faturamento", None)),
+        qtd_sellers=ap.qtd_sellers if ap.dual else None,
+        preco_sellers=ap.preco_sellers if ap.dual else None,
+        valor_sellers=ap.valor_sellers if ap.dual else None,
+        qtd_bases=ap.qtd_bases if ap.dual else None,
+        preco_bases=ap.preco if ap.dual else None,
+        valor_bases=ap.valor_bases if ap.dual else None,
         owner_snapshot=_owner_snapshot(db, owner, cfg),
         config_snapshot={
             "modelo": cfg.modelo,
             "periodicidade": cfg.periodicidade,
             "status": cfg.status,
             "preco_vigencia_id": atual.preco.id if atual.preco else None,
+            "dias_faturamento": getattr(cfg, "dias_faturamento", None),
+            "dois_precos": bool(ap.dual),
+            "acao": acao,
             "decisoes": [
                 {"id": d.id, "tipo": d.tipo, "id_coleta": d.id_coleta, "servico": d.servico, "motivo": d.motivo}
                 for d in decisoes_ativas(db, owner.id_owner, ini, fim)
@@ -1076,6 +1292,8 @@ def fechar(
             "quantidade": it.quantidade,
             "is_grande": it.is_grande,
             "status_operacional": it.status_operacional,
+            "escopo_preco": it.escopo_preco or "bases",
+            "preco_unitario": it.preco_unitario,
         }
         for it in ap.itens
     ]
@@ -1121,10 +1339,10 @@ def fechar(
         owner_id=owner.id_owner,
         ini=ini,
         fim=fim,
-        acao="fechar",
+        acao=acao,
         user=user,
         fechamento_id=fech.id,
-        status_anterior="conferido",
+        status_anterior=atual.status,
         status_novo="fechado",
         detalhes={"versao": fech.versao, "valor_total": str(fech.valor_total), "hash": fech.hash},
     )

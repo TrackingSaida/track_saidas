@@ -506,6 +506,8 @@ class BasePreco(Base):
     etiqueta_limite_diario = Column(Integer, nullable=True)
     # Modo Ambos: base sem autenticação que também recebe pedidos para entregar.
     entrega_pedidos = Column(Boolean, nullable=False, server_default=text("false"))
+    # Marca persistente de seller para a cobrança do owner.
+    cobranca_seller = Column(Boolean, nullable=False, server_default=text("false"))
 
     def __repr__(self) -> str:
         return f"<BasePreco id_base={self.id_base} sub_base={self.sub_base!r} username={self.username!r}>"
@@ -804,6 +806,8 @@ class OwnerConfiguracaoCobranca(Base):
     endereco = Column(Text, nullable=True)
     contato_financeiro = Column(Text, nullable=True)
     observacao = Column(Text, nullable=True)
+    # Faturar depois de N dias do fim do período. Nulo = prazo não definido.
+    dias_faturamento = Column(Integer, nullable=True)
     confirmado_por = Column(BigInteger, nullable=True)
     confirmado_em = Column(DateTime(timezone=False), nullable=True)
     atualizado_por = Column(BigInteger, nullable=True)
@@ -813,10 +817,14 @@ class OwnerConfiguracaoCobranca(Base):
 
 class OwnerPrecoVigencia(Base):
     __tablename__ = "owner_preco_vigencia"
-    __table_args__ = (UniqueConstraint("owner_id", "inicio", name="uq_owner_preco_vigencia_inicio"),)
+    __table_args__ = (
+        UniqueConstraint("owner_id", "escopo", "inicio", name="uq_owner_preco_vigencia_escopo_inicio"),
+    )
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     owner_id = Column(BigInteger, ForeignKey("owner.id_owner", ondelete="CASCADE"), nullable=False)
+    # bases = preço histórico; sellers = segundo preço da cobrança dual.
+    escopo = Column(Text, nullable=False, server_default=text("'bases'"))
     valor = Column(Numeric(12, 4), nullable=False)
     inicio = Column(Date, nullable=False)
     fim = Column(Date, nullable=True)
@@ -892,6 +900,13 @@ class OwnerFechamento(Base):
     valor_ajustes = Column(Numeric(14, 2), nullable=False, server_default=text("0"))
     valor_total = Column(Numeric(14, 2), nullable=False, server_default=text("0"))
     hash = Column(Text, nullable=False)
+    data_faturamento = Column(Date, nullable=True)
+    qtd_sellers = Column(Integer, nullable=True)
+    preco_sellers = Column(Numeric(12, 4), nullable=True)
+    valor_sellers = Column(Numeric(14, 2), nullable=True)
+    qtd_bases = Column(Integer, nullable=True)
+    preco_bases = Column(Numeric(12, 4), nullable=True)
+    valor_bases = Column(Numeric(14, 2), nullable=True)
     owner_snapshot = Column(JSON, nullable=False, server_default=text("'{}'::jsonb"))
     config_snapshot = Column(JSON, nullable=False, server_default=text("'{}'::jsonb"))
     observacao = Column(Text, nullable=True)
@@ -938,6 +953,8 @@ class OwnerFechamentoItem(Base):
     quantidade = Column(Integer, nullable=False, server_default=text("1"))
     is_grande = Column(Boolean, nullable=False, server_default=text("false"))
     status_operacional = Column(Text, nullable=True)
+    escopo_preco = Column(Text, nullable=True)  # sellers | bases; nulo no fechamento antigo
+    preco_unitario = Column(Numeric(12, 4), nullable=True)
 
 
 class OwnerFechamentoAjuste(Base):

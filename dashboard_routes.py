@@ -31,6 +31,7 @@ from models import (
 from contabilidade_routes import _get_motoboy_nome as _contab_motoboy_nome, _resolve_actor_saida
 from dashboard_admin_cobranca import (
     buscar_ids_entrada_periodo,
+    buscar_pacotes_coleta_periodo,
     carregar_cobranca_admin,
     detalhe_base_cobranca,
     receita_admin_owner,
@@ -1625,20 +1626,7 @@ def get_dashboard_admin(
             ],
         )
 
-    rows_coletas = db.execute(
-        select(Coleta.sub_base, func.count())
-        .where(
-            Coleta.sub_base.in_(sub_bases),
-            Coleta.timestamp >= dt_min,
-            Coleta.timestamp <= dt_max,
-            (Coleta.shopee != 0)
-            | (Coleta.mercado_livre != 0)
-            | (Coleta.avulso != 0)
-            | (Coleta.valor_total != 0),
-        )
-        .group_by(Coleta.sub_base)
-    ).all()
-    coleta_por_sb = {sb: int(qtd) for sb, qtd in rows_coletas}
+    coleta_por_sb = buscar_pacotes_coleta_periodo(db, sub_bases, dt_min, dt_max)
     total_coletas = sum(coleta_por_sb.values())
 
     rows_saidas = db.execute(

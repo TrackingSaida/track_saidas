@@ -145,6 +145,46 @@ def test_detalhe_vazio():
     assert detalhe_base_cobranca(0, 0, 0) == "0 pacotes"
 
 
+def test_pacotes_da_coleta_soma_canais():
+    from dashboard_admin_cobranca import pacotes_da_coleta
+
+    assert pacotes_da_coleta(10, 20, 5) == 35
+    assert pacotes_da_coleta(None, 0, 49) == 49
+    assert pacotes_da_coleta(0, 0, 0) == 0
+
+
+def test_cobranca_owner_inclui_coleta_importada():
+    import owner_cobranca_service
+
+    sql = str(owner_cobranca_service.sql_eventos_owner()).lower()
+    assert "<> 'manual'" in sql or "!= 'manual'" in sql
+    assert "importacao_planilha" not in sql
+
+
+def test_indicador_admin_soma_pacotes_e_nao_registros():
+    from sqlalchemy.dialects import postgresql
+
+    from dashboard_admin_cobranca import stmt_pacotes_coleta_por_owner
+
+    stmt = stmt_pacotes_coleta_por_owner(
+        ["Flash Flex"],
+        datetime(2026, 12, 15),
+        datetime(2026, 12, 15, 23, 59, 59),
+    )
+    sql = str(
+        stmt.compile(
+            dialect=postgresql.dialect(),
+            compile_kwargs={"literal_binds": True},
+        )
+    )
+    upper = sql.upper()
+    assert "SUM(" in upper
+    assert "COUNT(" not in upper
+    assert "SHOPEE" in upper
+    assert "MERCADO_LIVRE" in upper
+    assert "AVULSO" in upper
+
+
 def test_busca_entrada_restringe_historico_ao_periodo():
     from sqlalchemy.dialects import postgresql
 

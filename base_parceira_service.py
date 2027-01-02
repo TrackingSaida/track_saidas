@@ -79,6 +79,7 @@ def aplicar_entrega_pedidos(
     if erro:
         raise HTTPException(status_code=422, detail=erro)
     base.entrega_pedidos = True
+    base.cobranca_seller = False
 
 
 def recusar_autenticacao_se_parceira(base: Optional[BasePreco]) -> None:
@@ -92,6 +93,9 @@ def desmarcar_se_autenticou(db: Session, base: Optional[BasePreco]) -> None:
         return
     if bool(getattr(base, "entrega_pedidos", False)):
         base.entrega_pedidos = False
+    from cobranca_seller_service import marcar_cobranca_seller
+
+    marcar_cobranca_seller(base)
 
 
 def validar_destino_repasse(

@@ -172,6 +172,9 @@ def garantir_seller_minimo(
                 row.ativo = True
             if nome_placeholder_seller(row) and nome:
                 row.base = nome
+            from cobranca_seller_service import marcar_cobranca_seller
+
+            marcar_cobranca_seller(row)
             return row
         raise ValueError("Seller não encontrado nesta sub_base.")
     existente = _seller_existente_do_canal(
@@ -182,6 +185,9 @@ def garantir_seller_minimo(
             existente.ativo = True
         if nome_placeholder_seller(existente) and nome:
             existente.base = nome
+        from cobranca_seller_service import marcar_cobranca_seller
+
+        marcar_cobranca_seller(existente)
         return existente
     row = BasePreco(
         base=nome,
@@ -191,6 +197,7 @@ def garantir_seller_minimo(
         ml=0,
         avulso=0,
         ativo=True,
+        cobranca_seller=True,
     )
     db.add(row)
     db.flush()
@@ -238,6 +245,7 @@ def _criar_seller_autenticacao(db: Session, sub_base: str, nome: str) -> BasePre
         ml=0,
         avulso=0,
         ativo=True,
+        cobranca_seller=True,
     )
     db.add(row)
     db.flush()
@@ -282,6 +290,9 @@ def _preparar_seller_reusado(db: Session, base: BasePreco, nome: Optional[str]) 
         base.ativo = True
     if nome_placeholder_seller(base) and nome:
         base.base = nome
+    from cobranca_seller_service import marcar_cobranca_seller
+
+    marcar_cobranca_seller(base)
     return base
 
 
@@ -340,6 +351,9 @@ def vincular_ml_apos_autenticacao(
                 if conexao.id_base != int(atual):
                     conexao.id_base = int(atual)
                     conexao.atualizado_em = agora
+            from cobranca_seller_service import marcar_cobranca_seller
+
+            marcar_cobranca_seller(base)
             return int(atual)
     base = _resolver_seller_autenticacao(
         db,
@@ -388,6 +402,9 @@ def vincular_shopee_apos_autenticacao(
             for token in tokens:
                 if token.id_base != int(atual):
                     token.id_base = int(atual)
+            from cobranca_seller_service import marcar_cobranca_seller
+
+            marcar_cobranca_seller(base)
             return int(atual)
     base = _resolver_seller_autenticacao(
         db,

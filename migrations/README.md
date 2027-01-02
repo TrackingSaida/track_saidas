@@ -569,3 +569,34 @@ psql "$DATABASE_URL" -f migrations/add_owner_transferencia_aceite_origem.sql
 psql "$DATABASE_URL" -f migrations/prd020_coleta_client_actions.sql
 ```
 
+## base_cobranca_seller.sql
+
+**Obrigatória antes** do deploy da classificação seller/base na cobrança do owner.
+Aditiva e idempotente. Cria `base.cobranca_seller` e o backfill por `clientes_modo`.
+Não aplicar no banco compartilhado de homologação/produção sem autorização.
+
+```bash
+psql "$DATABASE_URL" -f migrations/base_cobranca_seller.sql
+```
+
+## owner_cobranca_preco_sellers.sql
+
+**Obrigatória antes** do deploy dos dois preços da cobrança do owner.
+Aditiva e idempotente. Adiciona escopo na vigência, snapshot dual no fechamento
+e o preço aplicado em cada item. Fechamento antigo permanece com um preço.
+Não aplicar no banco compartilhado de homologação/produção sem autorização.
+
+```bash
+psql "$DATABASE_URL" -f migrations/owner_cobranca_preco_sellers.sql
+```
+
+## owner_cobranca_faturamento.sql
+
+**Obrigatória antes** do deploy do prazo de faturamento da cobrança do owner.
+Aditiva e idempotente. Adiciona `owner_configuracao_cobranca.dias_faturamento` e `owner_fechamento.data_faturamento`.
+Não aplicar no banco compartilhado de homologação/produção sem autorização.
+
+```bash
+psql "$DATABASE_URL" -f migrations/owner_cobranca_faturamento.sql
+```
+
