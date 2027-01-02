@@ -156,6 +156,19 @@ def substituir_faixas_link(
     return saida
 
 
+def desativar_faixas_link(db: Session, link_id: int) -> int:
+    rows = listar_faixas_link(db, int(link_id), somente_ativas=False)
+    alteradas = 0
+    agora = _utcnow()
+    for row in rows:
+        if not row.ativo:
+            continue
+        row.ativo = False
+        row.updated_at = agora
+        alteradas += 1
+    return alteradas
+
+
 def backfill_cobertura_owner(db: Session, link: IntegrationCommercialLink) -> int:
     """Prefixos atuais do Owner viram faixas da associação, só se ainda não houver faixa."""
     lock_conta(db, int(link.account_id))

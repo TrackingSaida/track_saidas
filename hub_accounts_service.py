@@ -16,7 +16,7 @@ from hub_models import (
     IntegrationCommercialLink,
     IntegrationCredential,
 )
-from models import MLConexao
+from models import MLConexao, ShopeeToken
 
 logger = logging.getLogger("hub_accounts")
 
@@ -277,6 +277,48 @@ def backfill_ml(db: Session) -> dict[str, int]:
         )
         links += 1
     registrar_auth_event(db, account_id=None, sub_base=None, evento="backfill_ml", detalhe=f"contas={contas} links={links}")
+    db.commit()
+    return {"contas": contas, "associacoes": links}
+
+
+def backfill_shopee(db: Session) -> dict[str, int]:
+    """Cada shop_id vira uma conta; cada shopee_tokens com sub_base vira associação."""
+    tokens = db.scalars(select(ShopeeToken).order_by(ShopeeToken.criado_em.asc(), ShopeeToken.id.asc())).all()
+    contas = 0
+    links = 0
+    vistos: set[int] = set()
+    for token in tokens:
+        sub = (token.sub_base or "").strip()
+        if not sub or sub.startswith("sc1."):
+            continue
+        account = upsert_account(
+            db,
+            provider=PROVIDER_SHOPEE,
+            external_account_id=str(token.shop_id),
+            nickname=token.shop_name,
+            origem_sub_base=sub,
+        )
+        if int(token.shop_id) not in vistos:
+            upsert_oauth_credential(
+                db,
+                account_id=int(account.id),
+                access_token=token.access_token,
+                refresh_token=token.refresh_token,
+                expires_at=token.expires_at,
+            )
+            vistos.add(int(token.shop_id))
+            contas += 1
+        upsert_commercial_link(
+            db,
+            account_id=int(account.id),
+            sub_base=sub,
+            id_base=token.id_base,
+            origem="backfill",
+        )
+        links += 1
+    registrar_auth_event(
+        db, account_id=None, sub_base=None, evento="backfill_shopee", detalhe=f"contas={contas} links={links}"
+    )
     db.commit()
     return {"contas": contas, "associacoes": links}
 

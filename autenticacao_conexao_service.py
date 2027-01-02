@@ -71,7 +71,14 @@ def _desativar_vinculo_hub(db: Session, *, provider: str, external_id: str, sub_
     )
 
 
-def remover_autenticacao_ml(db: Session, sub_base: str, user_id_ml: int) -> dict:
+def desconectar_ml_na_sub_base(
+    db: Session,
+    sub_base: str,
+    user_id_ml: int,
+    *,
+    obrigatorio: bool = True,
+    desativar_hub: bool = True,
+) -> list[MLConexao]:
     sub = (sub_base or "").strip()
     if not sub:
         raise HTTPException(400, "Usuário sem sub_base.")
@@ -84,17 +91,26 @@ def remover_autenticacao_ml(db: Session, sub_base: str, user_id_ml: int) -> dict
         ).all()
     )
     if not conexoes:
-        raise HTTPException(404, "Conta do Mercado Livre não conectada a esta operação.")
+        if obrigatorio:
+            raise HTTPException(404, "Conta do Mercado Livre não conectada a esta operação.")
+        return []
     ids_base = {int(c.id_base) for c in conexoes if c.id_base is not None}
     for conexao in conexoes:
         db.delete(conexao)
     _limpar_canal_em_andamento(db, sub, ids_base, "ml")
-    _desativar_vinculo_hub(db, provider="mercado_livre", external_id=str(int(user_id_ml)), sub_base=sub)
-    db.commit()
-    return {"ok": True, "user_id_ml": int(user_id_ml)}
+    if desativar_hub:
+        _desativar_vinculo_hub(db, provider="mercado_livre", external_id=str(int(user_id_ml)), sub_base=sub)
+    return conexoes
 
 
-def remover_autenticacao_shopee(db: Session, sub_base: str, shop_id: int) -> dict:
+def desconectar_shopee_na_sub_base(
+    db: Session,
+    sub_base: str,
+    shop_id: int,
+    *,
+    obrigatorio: bool = True,
+    desativar_hub: bool = True,
+) -> list[ShopeeToken]:
     sub = (sub_base or "").strip()
     if not sub:
         raise HTTPException(400, "Usuário sem sub_base.")
@@ -107,11 +123,25 @@ def remover_autenticacao_shopee(db: Session, sub_base: str, shop_id: int) -> dic
         ).all()
     )
     if not tokens:
-        raise HTTPException(404, "Loja Shopee não conectada a esta operação.")
+        if obrigatorio:
+            raise HTTPException(404, "Loja Shopee não conectada a esta operação.")
+        return []
     ids_base = {int(t.id_base) for t in tokens if t.id_base is not None}
     for token in tokens:
         db.delete(token)
     _limpar_canal_em_andamento(db, sub, ids_base, "shopee")
-    _desativar_vinculo_hub(db, provider="shopee", external_id=str(int(shop_id)), sub_base=sub)
+    if desativar_hub:
+        _desativar_vinculo_hub(db, provider="shopee", external_id=str(int(shop_id)), sub_base=sub)
+    return tokens
+
+
+def remover_autenticacao_ml(db: Session, sub_base: str, user_id_ml: int) -> dict:
+    desconectar_ml_na_sub_base(db, sub_base, user_id_ml)
+    db.commit()
+    return {"ok": True, "user_id_ml": int(user_id_ml)}
+
+
+def remover_autenticacao_shopee(db: Session, sub_base: str, shop_id: int) -> dict:
+    desconectar_shopee_na_sub_base(db, sub_base, shop_id)
     db.commit()
     return {"ok": True, "shop_id": int(shop_id)}
