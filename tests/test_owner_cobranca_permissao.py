@@ -45,6 +45,8 @@ def test_todas_as_rotas_exigem_root():
     assert ("POST", "/admin/cobranca-owners/apuracoes/{owner_id}/gerar") in caminhos
     assert ("POST", "/admin/cobranca-owners/apuracoes/{owner_id}/fechar") in caminhos
     assert ("POST", "/admin/cobranca-owners/apuracoes/{owner_id}/conferir") in caminhos
+    assert ("PATCH", "/admin/cobranca-owners/owners/{owner_id}/precos/{preco_id}") in caminhos
+    assert ("DELETE", "/admin/cobranca-owners/owners/{owner_id}/precos/{preco_id}") in caminhos
 
 
 def test_menu_so_para_root():

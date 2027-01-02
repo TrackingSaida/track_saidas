@@ -716,6 +716,12 @@ class PrecoIn(BaseModel):
     escopo: Literal["bases", "sellers"] = "bases"
 
 
+class PrecoEditIn(BaseModel):
+    valor: Decimal = Field(..., ge=0, max_digits=12, decimal_places=4)
+    inicio: date
+    motivo: Optional[str] = Field(None, max_length=300)
+
+
 @router.get("/owners/{owner_id}/configuracao")
 def get_configuracao(owner_id: int, db: Session = Depends(get_db)):
     return _config_resposta(db, svc.carregar_owner(db, owner_id))
@@ -745,6 +751,35 @@ def post_preco(
     svc.adicionar_preco(
         db, owner, user, valor=body.valor, inicio=body.inicio, motivo=body.motivo, escopo=body.escopo
     )
+    db.commit()
+    return _config_resposta(db, owner)
+
+
+@router.patch("/owners/{owner_id}/precos/{preco_id}")
+def patch_preco(
+    owner_id: int,
+    preco_id: int,
+    body: PrecoEditIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_root),
+):
+    owner = svc.carregar_owner(db, owner_id)
+    svc.editar_preco(
+        db, owner, preco_id, valor=body.valor, inicio=body.inicio, motivo=body.motivo
+    )
+    db.commit()
+    return _config_resposta(db, owner)
+
+
+@router.delete("/owners/{owner_id}/precos/{preco_id}")
+def delete_preco(
+    owner_id: int,
+    preco_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_root),
+):
+    owner = svc.carregar_owner(db, owner_id)
+    svc.remover_preco(db, owner, preco_id)
     db.commit()
     return _config_resposta(db, owner)
 

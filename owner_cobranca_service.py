@@ -250,6 +250,89 @@ def adicionar_preco(
     return novo
 
 
+MSG_PRECO_FECHADO = "Já existe período fechado neste intervalo. O preço não pode ser alterado."
+
+
+def carregar_preco(db: Session, owner_id: int, preco_id: int) -> OwnerPrecoVigencia:
+    preco = db.get(OwnerPrecoVigencia, int(preco_id))
+    if preco is None or int(preco.owner_id) != int(owner_id):
+        raise HTTPException(404, "Preço não encontrado.")
+    return preco
+
+
+def vigencia_usada_em_fechamento(
+    db: Session, owner_id: int, inicio: date, fim: Optional[date]
+) -> bool:
+    stmt = select(OwnerFechamento.id).where(
+        OwnerFechamento.owner_id == owner_id,
+        OwnerFechamento.status.in_(STATUS_VIGENTES),
+        OwnerFechamento.periodo_inicio >= inicio,
+    )
+    if fim is not None:
+        stmt = stmt.where(OwnerFechamento.periodo_inicio <= fim)
+    return db.scalar(stmt.limit(1)) is not None
+
+
+def religar_vigencias(precos: Sequence[OwnerPrecoVigencia]) -> None:
+    ordenados = sorted(precos, key=lambda p: p.inicio)
+    for i, preco in enumerate(ordenados):
+        if i + 1 < len(ordenados):
+            preco.fim = ordenados[i + 1].inicio - timedelta(days=1)
+        else:
+            preco.fim = None
+
+
+def _bloquear_se_vigencia_fechada(
+    db: Session, owner_id: int, inicio: date, fim: Optional[date]
+) -> None:
+    if vigencia_usada_em_fechamento(db, owner_id, inicio, fim):
+        raise HTTPException(409, MSG_PRECO_FECHADO)
+
+
+def editar_preco(
+    db: Session,
+    owner: Owner,
+    preco_id: int,
+    *,
+    valor: Decimal,
+    inicio: date,
+    motivo: Optional[str],
+) -> OwnerPrecoVigencia:
+    if valor is None or Decimal(str(valor)) < 0:
+        raise HTTPException(422, "Informe um preço maior ou igual a zero.")
+    atual = carregar_preco(db, owner.id_owner, preco_id)
+    escopo = _escopo_preco(getattr(atual, "escopo", None))
+    _bloquear_se_vigencia_fechada(db, owner.id_owner, atual.inicio, atual.fim)
+    precos = listar_precos(db, owner.id_owner, escopo)
+    if any(p.id != atual.id and p.inicio == inicio for p in precos):
+        raise HTTPException(409, "Já existe um preço com início nesta data.")
+    atual.valor = Decimal(str(valor))
+    atual.inicio = inicio
+    atual.motivo = (motivo or "").strip() or None
+    religar_vigencias(precos)
+    _bloquear_se_vigencia_fechada(db, owner.id_owner, atual.inicio, atual.fim)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Já existe um preço com início nesta data.")
+    return atual
+
+
+def remover_preco(db: Session, owner: Owner, preco_id: int) -> None:
+    atual = carregar_preco(db, owner.id_owner, preco_id)
+    escopo = _escopo_preco(getattr(atual, "escopo", None))
+    _bloquear_se_vigencia_fechada(db, owner.id_owner, atual.inicio, atual.fim)
+    db.delete(atual)
+    db.flush()
+    religar_vigencias(listar_precos(db, owner.id_owner, escopo))
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Não foi possível remover este preço. Tente de novo.")
+
+
 # ---------------------------------------------------------------------------
 # Leitura da operação (um Owner, um período)
 # ---------------------------------------------------------------------------
