@@ -264,7 +264,7 @@ def test_wizard_tem_voltar_avancar_e_pular_cobertura():
     assert "Autentique pelo menos uma loja para continuar." in js
     assert "if (!token)" in js
     assert "Não foi possível concluir a autenticação da loja." in js
-    assert 'onboarding-seller.js?v=14' in html
+    assert 'onboarding-seller.js?v=15' in html
     assert 'id="btnVerificarLoja"' in html
     assert "Já autorizei. Verificar autenticação" in html
     assert "btnVerificarLoja" in js
@@ -276,6 +276,9 @@ def test_wizard_tem_voltar_avancar_e_pular_cobertura():
     assert 'id="obMapaRegioesLista"' in html
     assert 'id="obCoberturaCep"' not in html
     assert "Ver bairros" in js
+    assert "ob-arvore-zona" in js
+    assert "anexarBairros(zona" in js
+    assert "if (grupo !== grupoAtual)" in js
     assert "Cidade de São Paulo" in js
     assert "Grande São Paulo" in js
     assert "regioes:" in js

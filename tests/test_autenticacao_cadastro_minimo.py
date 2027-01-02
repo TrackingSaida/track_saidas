@@ -12,7 +12,17 @@ from models import BasePreco, MLConexao, ShopeeToken
 from seller_minimo_service import vincular_ml_apos_autenticacao, vincular_shopee_apos_autenticacao
 
 ROOT = Path(__file__).resolve().parents[1]
-WEB = Path(__file__).resolve().parents[2] / "track_saidas_html" / "Master" / "src"
+
+
+def _web_src() -> Path:
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "track_saidas_html" / "Master" / "src"
+        if (candidate / "tracking-autenticacao.html").is_file():
+            return candidate
+    raise FileNotFoundError("track_saidas_html/Master/src")
+
+
+WEB = _web_src()
 
 
 class _Rows:
@@ -280,5 +290,5 @@ def test_callback_autenticacao_chama_vinculo_minimo():
     assert "Associar a um cliente é opcional" not in js
     assert "vincular_ml_apos_autenticacao" in (ROOT / "ml_int_service.py").read_text(encoding="utf-8")
     assert "vincular_shopee_apos_autenticacao" in (ROOT / "shopee_int_service.py").read_text(encoding="utf-8")
-    assert "tracking-autenticacao.js?v=4" in html
+    assert "tracking-autenticacao.js?v=5" in html
     assert "Não associado" in js

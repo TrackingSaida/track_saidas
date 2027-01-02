@@ -91,12 +91,16 @@ def test_callback_onboarding_vincula_e_volta_ao_wizard():
     assert "return RedirectResponse(url=success_url())" in sucesso_comum
     bind = (ROOT / "seller_onboarding_bind.py").read_text(encoding="utf-8")
     assert 'startswith("sc1.")' in bind
+    assert 'if not (sub_base_value or "").strip()' in callback_ml
+    assert "onboarding_ctx is not None and sub_base_value and cobertura_conflita_ml" in callback_ml
     assert "if not vinculado:" in callback_ml
     assert "db.rollback()" in callback_ml
     assert "not conexao_ja_existia" in callback_ml
     assert "registrar_oauth_ml" in callback_ml
     assert 'detalhe.get("areas")' in callback_ml
     assert "areas=areas" in callback_ml
+    assert 'if not (sub_base_val or "").strip()' in callback_shopee
+    assert 'onboarding_ctx is not None and (sub_base_val or "") and cobertura_conflita_shopee' in callback_shopee
     assert "if not vinculado:" in callback_shopee
     assert "db.rollback()" in callback_shopee
     assert "existente is None" in callback_shopee

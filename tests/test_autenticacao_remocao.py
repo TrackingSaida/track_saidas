@@ -14,7 +14,17 @@ os.environ.setdefault("SECRET_KEY", "test-secret")
 from autenticacao_conexao_service import remover_autenticacao_ml, remover_autenticacao_shopee
 
 ROOT = Path(__file__).resolve().parents[1]
-WEB = Path(__file__).resolve().parents[2] / "track_saidas_html" / "Master" / "src"
+
+
+def _web_src() -> Path:
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "track_saidas_html" / "Master" / "src"
+        if (candidate / "tracking-autenticacao.html").is_file():
+            return candidate
+    raise FileNotFoundError("track_saidas_html/Master/src")
+
+
+WEB = _web_src()
 
 
 class _Result:
@@ -90,10 +100,12 @@ def test_tela_autenticacao_tem_remover():
     ajuda = (WEB / "assets" / "js" / "pages" / "page-help.js").read_text(encoding="utf-8")
     ml = (ROOT / "ml_int_routes.py").read_text(encoding="utf-8")
     shopee = (ROOT / "shopee_routes.py").read_text(encoding="utf-8")
-    assert "tracking-autenticacao.js?v=4" in html
+    assert "tracking-autenticacao.js?v=5" in html
     assert "textoConflitoCobertura" in js
     assert "Áreas em conflito" in js
     assert "Remover autenticação" in js
+    assert 'class="conta-acoes"' in js
+    assert "conta-acoes" in html
     assert 'method: "DELETE"' in js
     assert "Não associado" in js
     assert "Remover autenticação interrompe a importação" in ajuda
