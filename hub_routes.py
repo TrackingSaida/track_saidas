@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 
 from auth import _coerce_role_int, get_current_user
 from db import get_db
-from hub_accounts_service import backfill_ml, links_ativos_da_conta, upsert_commercial_link
+from hub_accounts_service import backfill_ml, backfill_shopee, links_ativos_da_conta, upsert_commercial_link
+from hub_transfer_service import transferir_origem_conta
 from hub_coverage_service import backfill_cobertura_owner, listar_faixas_link, substituir_faixas_link
 from hub_distribution import reprocessar_pendentes
 from hub_flags import hub_accounts_enabled, hub_distribution_enabled
@@ -39,6 +40,10 @@ class AssociacaoRootIn(BaseModel):
     account_id: int
     sub_base: str
     id_base: Optional[int] = None
+
+
+class TransferenciaRootIn(BaseModel):
+    dest_sub_base: str
 
 
 def _require_root(user: User) -> None:
@@ -204,14 +209,36 @@ def root_detalhe_conta(account_id: int, user: User = Depends(get_current_user), 
 @router.post("/root/backfill-ml")
 def root_backfill(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _require_root(user)
-    stats = backfill_ml(db)
+    stats_ml = backfill_ml(db)
+    stats_shopee = backfill_shopee(db)
     links = list(db.scalars(select(IntegrationCommercialLink)).all())
     faixas = 0
     for link in links:
         faixas += backfill_cobertura_owner(db, link)
     db.commit()
-    stats["faixas"] = faixas
-    return stats
+    return {
+        "contas": int(stats_ml.get("contas") or 0) + int(stats_shopee.get("contas") or 0),
+        "associacoes": int(stats_ml.get("associacoes") or 0) + int(stats_shopee.get("associacoes") or 0),
+        "ml": stats_ml,
+        "shopee": stats_shopee,
+        "faixas": faixas,
+    }
+
+
+@router.post("/root/contas/{account_id}/transferir")
+def root_transferir_origem(
+    account_id: int,
+    payload: TransferenciaRootIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _require_root(user)
+    return transferir_origem_conta(
+        db,
+        account_id=account_id,
+        dest_sub_base=payload.dest_sub_base,
+        user_id=getattr(user, "id", None),
+    )
 
 
 @router.post("/root/associar")
